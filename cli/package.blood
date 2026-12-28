@@ -1,0 +1,8 @@
+Package {
+    name: "cli"
+    entry: "cli.main"
+    caps: [.Stdio, .Env]
+    deps: [
+        Dep { name: "core", source: .Path { path: "../core" }, caps: [] }
+    ]
+}

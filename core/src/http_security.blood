@@ -1,0 +1,683 @@
+namespace core
+
+pub fn get_headers_ci(headers: Vec<HttpHeader>, target_name: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0u64..headers.len() {
+        if std.text.eq_ignore_ascii_case(headers[i].name, target_name) {
+            out.push(headers[i].value.clone())
+        }
+    }
+    out
+}
+
+pub fn get_single_header_idx_ci(headers: Vec<HttpHeader>, target_name: str, dup_status: u16) -> Option<u64> fails { ProtocolError } {
+    let found: Option<u64> = .None
+    for i in 0u64..headers.len() {
+        if std.text.eq_ignore_ascii_case(headers[i].name, target_name) {
+            match found {
+                .Some(_) => {
+                    fail .HttpSecurityError {
+                        status: dup_status,
+                        code: "duplicate_header",
+                        detail: "duplicate ${target_name} header",
+                    }
+                },
+                .None => found = .Some(i),
+            }
+        }
+    }
+    found
+}
+
+pub fn get_single_header_ci(headers: Vec<HttpHeader>, target_name: str, dup_status: u16) -> Option<str> fails { ProtocolError } {
+    match get_single_header_idx_ci(headers, target_name, dup_status)? {
+        .Some(idx) => .Some(headers[idx].value.clone()),
+        .None => .None,
+    }
+}
+
+priv fn trim_ascii_range(s: str, from: u64, to: u64) -> (u64, u64) {
+    let f = from
+    let t = to
+    while f < t {
+        let b = s.byte(f)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8 {
+            f = f + 1u64
+        } else {
+            break
+        }
+    }
+    while t > f {
+        let b = s.byte(t - 1u64)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8 {
+            t = t - 1u64
+        } else {
+            break
+        }
+    }
+    (f, t)
+}
+
+priv fn str_range_eq_ci(s: str, from: u64, to: u64, lit: str) -> bool {
+    let seg_len = to - from
+    if seg_len != lit.len() {
+        return false
+    }
+    for i in 0u64..seg_len {
+        if std.text.ascii_lower(s.byte(from + i)) != std.text.ascii_lower(lit.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_port_strict_range(s: str, from: u64, to: u64) -> Option<u16> {
+    if to <= from {
+        return .None
+    }
+    let len = to - from
+    if len > 5u64 {
+        return .None
+    }
+    let val: u64 = 0u64
+    for i in from..to {
+        let c = s.byte(i)
+        if c < 48u8 || c > 57u8 {
+            return .None
+        }
+        val = val * 10u64 + (c - 48u8).to_u64()
+    }
+    if val == 0u64 || val > 65535u64 {
+        return .None
+    }
+    .Some(val.to_u16())
+}
+
+priv fn has_forbidden_authority_chars_range(s: str, from: u64, to: u64) -> bool {
+    if to <= from {
+        return true
+    }
+    for i in from..to {
+        let c = s.byte(i)
+        // Reject control chars, space, @, /, ?, #, \
+        if c <= 32u8 || c == 127u8 || c == 64u8 || c == 47u8 || c == 63u8 || c == 35u8 || c == 92u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_authority_host_port_range(s: str, from: u64, to: u64) -> Option<(u64, u64, Option<u16>)> {
+    if has_forbidden_authority_chars_range(s, from, to) {
+        return .None
+    }
+    if s.byte(from) == 91u8 {
+        // IPv6 bracketed host [...]
+        let close_idx: Option<u64> = .None
+        for i in (from + 1u64)..to {
+            let c = s.byte(i)
+            if c == 91u8 {
+                return .None
+            }
+            if c == 93u8 {
+                close_idx = .Some(i)
+                break
+            }
+        }
+        let end_bracket = match close_idx {
+            .Some(idx) => idx,
+            .None => return .None,
+        }
+        if end_bracket <= from + 1u64 {
+            return .None
+        }
+        let host_to = end_bracket + 1u64
+        if host_to == to {
+            return .Some((from, host_to, .None))
+        }
+        if s.byte(host_to) != 58u8 {
+            return .None
+        }
+        match parse_port_strict_range(s, host_to + 1u64, to) {
+            .Some(p) => .Some((from, host_to, .Some(p))),
+            .None => .None,
+        }
+    } else {
+        let colon_idx: Option<u64> = .None
+        for i in from..to {
+            let c = s.byte(i)
+            if c == 93u8 {
+                return .None
+            }
+            if c == 58u8 {
+                match colon_idx {
+                    .Some(_) => return .None,
+                    .None => colon_idx = .Some(i),
+                }
+            }
+        }
+        match colon_idx {
+            .Some(ci) => {
+                if ci == from {
+                    return .None
+                }
+                match parse_port_strict_range(s, ci + 1u64, to) {
+                    .Some(p) => .Some((from, ci, .Some(p))),
+                    .None => .None,
+                }
+            },
+            .None => .Some((from, to, .None)),
+        }
+    }
+}
+
+priv fn validate_host_header(headers: Vec<HttpHeader>, config: EngineConfig) fails { ProtocolError } {
+    let host_idx = match get_single_header_idx_ci(headers, "host", 403u16)? {
+        .Some(idx) => idx,
+        .None => {
+            fail .HttpSecurityError {
+                status: 403u16,
+                code: "missing_host",
+                detail: "Host header is required",
+            }
+        },
+    }
+    let host_val = headers[host_idx].value
+    let (h_from, h_to, port_opt) = match parse_authority_host_port_range(host_val, 0u64, host_val.len()) {
+        .Some(parsed) => parsed,
+        .None => {
+            fail .HttpSecurityError {
+                status: 403u16,
+                code: "invalid_host",
+                detail: "invalid Host header authority",
+            }
+        },
+    }
+    let allowed = for i in 0u64..config.allowed_hosts.len() {
+        let entry = config.allowed_hosts[i]
+        if str_range_eq_ci(host_val, h_from, h_to, entry) {
+            break true
+        }
+        match port_opt {
+            .Some(p) => {
+                if std.text.eq_ignore_ascii_case(host_val, entry) {
+                    break true
+                }
+                // Handle canonical port match if entry contains a port and host_val had leading zeros
+                let h_len = h_to - h_from
+                if entry.len() > h_len && entry.byte(h_len) == 58u8 && str_range_eq_ci(host_val, h_from, h_to, entry[0u64..h_len]) {
+                    match parse_port_strict_range(entry, h_len + 1u64, entry.len()) {
+                        .Some(ep) => {
+                            if ep == p {
+                                break true
+                            }
+                        },
+                        .None => {},
+                    }
+                }
+            },
+            .None => {},
+        }
+    } else {
+        false
+    }
+    if !allowed {
+        fail .HttpSecurityError {
+            status: 403u16,
+            code: "forbidden_host",
+            detail: "Host '${host_val}' is not in allowed_hosts",
+        }
+    }
+}
+
+priv fn find_scheme_sep(s: str, from: u64, to: u64) -> Option<u64> {
+    if to - from < 3u64 {
+        return .None
+    }
+    let limit = to - 2u64
+    for i in from..limit {
+        if s.byte(i) == 58u8 && s.byte(i + 1u64) == 47u8 && s.byte(i + 2u64) == 47u8 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn validate_origin_header(headers: Vec<HttpHeader>, config: EngineConfig) fails { ProtocolError } {
+    let origin_idx = match get_single_header_idx_ci(headers, "origin", 403u16)? {
+        .Some(idx) => idx,
+        .None => return,
+    }
+    let origin_val = headers[origin_idx].value
+    let n = origin_val.len()
+    if n == 0u64 || std.text.eq_ignore_ascii_case(origin_val, "null") {
+        fail .HttpSecurityError {
+            status: 403u16,
+            code: "forbidden_origin",
+            detail: "null or empty Origin header is forbidden",
+        }
+    }
+    let sep_idx = match find_scheme_sep(origin_val, 0u64, n) {
+        .Some(i) => i,
+        .None => {
+            fail .HttpSecurityError {
+                status: 403u16,
+                code: "invalid_origin",
+                detail: "Origin must include scheme://authority",
+            }
+        },
+    }
+    if !str_range_eq_ci(origin_val, 0u64, sep_idx, "http") && !str_range_eq_ci(origin_val, 0u64, sep_idx, "https") {
+        fail .HttpSecurityError {
+            status: 403u16,
+            code: "forbidden_origin_scheme",
+            detail: "unsupported Origin scheme",
+        }
+    }
+    let after_start = sep_idx + 3u64
+    match find_scheme_sep(origin_val, after_start, n) {
+        .Some(_) => {
+            fail .HttpSecurityError {
+                status: 403u16,
+                code: "invalid_origin",
+                detail: "malformed Origin authority",
+            }
+        },
+        .None => {},
+    }
+    let (_, h_to, port_opt) = match parse_authority_host_port_range(origin_val, after_start, n) {
+        .Some(parsed) => parsed,
+        .None => {
+            fail .HttpSecurityError {
+                status: 403u16,
+                code: "invalid_origin",
+                detail: "Origin authority contains forbidden characters or invalid port",
+            }
+        },
+    }
+    let allowed = for i in 0u64..config.allowed_origins.len() {
+        let entry = config.allowed_origins[i]
+        if str_range_eq_ci(origin_val, 0u64, h_to, entry) {
+            break true
+        }
+        match port_opt {
+            .Some(p) => {
+                if std.text.eq_ignore_ascii_case(origin_val, entry) {
+                    break true
+                }
+                if entry.len() > h_to && entry.byte(h_to) == 58u8 && str_range_eq_ci(origin_val, 0u64, h_to, entry[0u64..h_to]) {
+                    match parse_port_strict_range(entry, h_to + 1u64, entry.len()) {
+                        .Some(ep) => {
+                            if ep == p {
+                                break true
+                            }
+                        },
+                        .None => {},
+                    }
+                }
+            },
+            .None => {},
+        }
+    } else {
+        false
+    }
+    if !allowed {
+        fail .HttpSecurityError {
+            status: 403u16,
+            code: "forbidden_origin",
+            detail: "Origin '${origin_val}' is not allowed",
+        }
+    }
+}
+
+priv fn validate_content_length_and_size(headers: Vec<HttpHeader>, body_len: u64, max_bytes: u64) fails { ProtocolError } {
+    let cl_idx_opt = get_single_header_idx_ci(headers, "content-length", 400u16)?
+    match cl_idx_opt {
+        .Some(cl_idx) => {
+            let raw_cl = headers[cl_idx].value
+            let (from, to) = trim_ascii_range(raw_cl, 0u64, raw_cl.len())
+            if from >= to {
+                fail .HttpSecurityError {
+                    status: 400u16,
+                    code: "invalid_content_length",
+                    detail: "empty Content-Length header",
+                }
+            }
+            let cl_val: u64 = 0u64
+            for i in from..to {
+                let c = raw_cl.byte(i)
+                if c < 48u8 || c > 57u8 {
+                    fail .HttpSecurityError {
+                        status: 400u16,
+                        code: "invalid_content_length",
+                        detail: "Content-Length must be a non-negative integer",
+                    }
+                }
+                let digit = (c - 48u8).to_u64()
+                cl_val = try {
+                    cl_val.checked_mul(10u64)?.checked_add(digit)?
+                } catch {
+                    std.Overflow => {
+                        fail .PayloadTooLarge { size: max_bytes.saturating_add(1u64), limit: max_bytes }
+                    }
+                }
+            }
+            if cl_val > max_bytes || body_len > max_bytes {
+                let sz = if cl_val > body_len { cl_val } else { body_len }
+                fail .PayloadTooLarge { size: sz, limit: max_bytes }
+            }
+            if cl_val != body_len {
+                fail .HttpSecurityError {
+                    status: 400u16,
+                    code: "content_length_mismatch",
+                    detail: "Content-Length ${cl_val} does not match body length ${body_len}",
+                }
+            }
+        },
+        .None => {
+            if body_len > max_bytes {
+                fail .PayloadTooLarge { size: body_len, limit: max_bytes }
+            }
+        },
+    }
+}
+
+priv fn find_byte_in_str(s: str, from: u64, to: u64, target: u8) -> u64 {
+    for i in from..to {
+        if s.byte(i) == target {
+            return i
+        }
+    }
+    to
+}
+
+priv fn validate_content_type_post(headers: Vec<HttpHeader>) fails { ProtocolError } {
+    let ct_idx = match get_single_header_idx_ci(headers, "content-type", 415u16)? {
+        .Some(idx) => idx,
+        .None => {
+            fail .HttpSecurityError {
+                status: 415u16,
+                code: "unsupported_media_type",
+                detail: "Content-Type: application/json is required",
+            }
+        },
+    }
+    let ct = headers[ct_idx].value
+    let n = ct.len()
+    let semi = find_byte_in_str(ct, 0u64, n, 59u8)
+    let (m_from, m_to) = trim_ascii_range(ct, 0u64, semi)
+    if !str_range_eq_ci(ct, m_from, m_to, "application/json") {
+        fail .HttpSecurityError {
+            status: 415u16,
+            code: "unsupported_media_type",
+            detail: "Content-Type must be application/json",
+        }
+    }
+    let pos = semi + 1u64
+    while pos < n {
+        let next_semi = find_byte_in_str(ct, pos, n, 59u8)
+        let (p_from, p_to) = trim_ascii_range(ct, pos, next_semi)
+        pos = next_semi + 1u64
+        if p_from >= p_to {
+            continue
+        }
+        let eq_idx = find_byte_in_str(ct, p_from, p_to, 61u8)
+        if eq_idx >= p_to {
+            fail .HttpSecurityError {
+                status: 415u16,
+                code: "unsupported_media_type",
+                detail: "invalid Content-Type parameter",
+            }
+        }
+        let (k_from, k_to) = trim_ascii_range(ct, p_from, eq_idx)
+        if str_range_eq_ci(ct, k_from, k_to, "charset") {
+            let (v_from, v_to) = trim_ascii_range(ct, eq_idx + 1u64, p_to)
+            let u_from = v_from
+            let u_to = v_to
+            if u_to - u_from >= 2u64 && ct.byte(u_from) == 34u8 && ct.byte(u_to - 1u64) == 34u8 {
+                u_from = u_from + 1u64
+                u_to = u_to - 1u64
+            }
+            if !str_range_eq_ci(ct, u_from, u_to, "utf-8") {
+                fail .HttpSecurityError {
+                    status: 415u16,
+                    code: "unsupported_charset",
+                    detail: "Content-Type charset must be utf-8",
+                }
+            }
+        }
+    }
+}
+
+priv fn parse_q_value_range(s: str, raw_from: u64, raw_to: u64) -> Option<(bool, bool)> {
+    let (from, to) = trim_ascii_range(s, raw_from, raw_to)
+    let len = to - from
+    if len == 0u64 {
+        return .None
+    }
+    let b0 = s.byte(from)
+    if b0 == 49u8 {
+        if len == 1u64 {
+            return .Some((true, true))
+        }
+        if len >= 3u64 && len <= 5u64 && s.byte(from + 1u64) == 46u8 {
+            for i in (from + 2u64)..to {
+                if s.byte(i) != 48u8 {
+                    return .None
+                }
+            }
+            return .Some((true, true))
+        }
+        return .None
+    }
+    if b0 == 48u8 {
+        if len == 1u64 {
+            return .Some((true, false))
+        }
+        if len >= 3u64 && len <= 5u64 && s.byte(from + 1u64) == 46u8 {
+            let has_nonzero: bool = false
+            for i in (from + 2u64)..to {
+                let c = s.byte(i)
+                if c < 48u8 || c > 57u8 {
+                    return .None
+                }
+                if c != 48u8 {
+                    has_nonzero = true
+                }
+            }
+            return .Some((true, has_nonzero))
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn validate_accept_header(headers: Vec<HttpHeader>, method: str) fails { ProtocolError } {
+    let found_any: bool = false
+    let has_json: bool = false
+    let has_sse: bool = false
+    let json_rejected: bool = false
+    let sse_rejected: bool = false
+
+    for hi in 0u64..headers.len() {
+        if !std.text.eq_ignore_ascii_case(headers[hi].name, "accept") {
+            continue
+        }
+        found_any = true
+        let hv = headers[hi].value
+        let n = hv.len()
+        let pos: u64 = 0u64
+        while pos < n {
+            let comma = find_byte_in_str(hv, pos, n, 44u8)
+            let (i_from, i_to) = trim_ascii_range(hv, pos, comma)
+            pos = comma + 1u64
+            if i_from >= i_to {
+                continue
+            }
+            let semi = find_byte_in_str(hv, i_from, i_to, 59u8)
+            let (m_from, m_to) = trim_ascii_range(hv, i_from, semi)
+            let q_positive: bool = true
+            let q_valid: bool = true
+            let sp = semi + 1u64
+            while sp < i_to {
+                let next_semi = find_byte_in_str(hv, sp, i_to, 59u8)
+                let (p_from, p_to) = trim_ascii_range(hv, sp, next_semi)
+                sp = next_semi + 1u64
+                if p_from >= p_to {
+                    continue
+                }
+                let eq_idx = find_byte_in_str(hv, p_from, p_to, 61u8)
+                if eq_idx < p_to {
+                    let (k_from, k_to) = trim_ascii_range(hv, p_from, eq_idx)
+                    if str_range_eq_ci(hv, k_from, k_to, "q") {
+                        match parse_q_value_range(hv, eq_idx + 1u64, p_to) {
+                            .Some((_, pos_flag)) => {
+                                q_positive = pos_flag
+                            },
+                            .None => {
+                                q_valid = false
+                            },
+                        }
+                    }
+                }
+            }
+            if !q_valid {
+                continue
+            }
+            if str_range_eq_ci(hv, m_from, m_to, "application/json") {
+                if q_positive {
+                    if !json_rejected {
+                        has_json = true
+                    }
+                } else {
+                    json_rejected = true
+                    has_json = false
+                }
+            } else if str_range_eq_ci(hv, m_from, m_to, "text/event-stream") {
+                if q_positive {
+                    if !sse_rejected {
+                        has_sse = true
+                    }
+                } else {
+                    sse_rejected = true
+                    has_sse = false
+                }
+            }
+        }
+    }
+
+    if !found_any {
+        fail .HttpSecurityError {
+            status: 406u16,
+            code: "not_acceptable",
+            detail: "missing Accept header",
+        }
+    }
+
+    if method == "POST" {
+        if !has_json || !has_sse {
+            fail .HttpSecurityError {
+                status: 406u16,
+                code: "not_acceptable",
+                detail: "POST /mcp requires Accept with both application/json and text/event-stream (q > 0)",
+            }
+        }
+    } else if method == "GET" {
+        if !has_sse {
+            fail .HttpSecurityError {
+                status: 406u16,
+                code: "not_acceptable",
+                detail: "GET /mcp requires Accept with text/event-stream (q > 0)",
+            }
+        }
+    }
+}
+
+pub fn validate_http_security(req: HttpRequest, config: EngineConfig) fails { ProtocolError } {
+    // 1. Path check
+    if req.path != "/mcp" {
+        fail .HttpSecurityError {
+            status: 404u16,
+            code: "not_found",
+            detail: "unknown endpoint path '${req.path}'",
+        }
+    }
+
+    // 2. Method check
+    if req.method == "POST" || req.method == "GET" {
+        // allowed
+    } else if req.method == "DELETE" {
+        if !config.allow_delete_session {
+            fail .HttpSecurityError {
+                status: 405u16,
+                code: "method_not_allowed",
+                detail: "DELETE /mcp is disabled",
+            }
+        }
+    } else {
+        fail .HttpSecurityError {
+            status: 405u16,
+            code: "method_not_allowed",
+            detail: "method '${req.method}' is not allowed on /mcp",
+        }
+    }
+
+    // 3. Loopback check
+    if !req.remote_is_loopback {
+        fail .HttpSecurityError {
+            status: 403u16,
+            code: "forbidden_remote",
+            detail: "non-loopback remote address is forbidden",
+        }
+    }
+
+    // 4. Host header check
+    validate_host_header(req.headers, config)?
+
+    // 5. Origin header check
+    validate_origin_header(req.headers, config)?
+
+    // 6-8. Method-specific checks
+    if req.method == "POST" {
+        validate_content_length_and_size(req.headers, req.body.len(), config.max_payload_bytes)?
+        validate_content_type_post(req.headers)?
+        validate_accept_header(req.headers, "POST")?
+    } else if req.method == "GET" {
+        validate_accept_header(req.headers, "GET")?
+    }
+}
+
+pub fn validate_protocol_version_header(headers: Vec<HttpHeader>, session_version: McpProtoVersion) fails { ProtocolError } {
+    let hdr_opt = get_single_header_idx_ci(headers, "mcp-protocol-version", 400u16)?
+    match hdr_opt {
+        .Some(idx) => {
+            let v_str = headers[idx].value
+            let parsed = match parse_proto_version(v_str) {
+                .Some(v) => v,
+                .None => {
+                    fail .HttpSecurityError {
+                        status: 400u16,
+                        code: "invalid_protocol_version",
+                        detail: "unsupported MCP-Protocol-Version '${v_str}'",
+                    }
+                },
+            }
+            if parsed != session_version {
+                fail .HttpSecurityError {
+                    status: 400u16,
+                    code: "protocol_version_mismatch",
+                    detail: "MCP-Protocol-Version '${v_str}' does not match session version",
+                }
+            }
+        },
+        .None => {
+            if is_version_at_least_2025_06_18(session_version) {
+                fail .HttpSecurityError {
+                    status: 400u16,
+                    code: "missing_protocol_version",
+                    detail: "MCP-Protocol-Version header is required for >= 2025-06-18",
+                }
+            }
+        },
+    }
+}

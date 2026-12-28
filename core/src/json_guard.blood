@@ -1,0 +1,945 @@
+namespace core
+
+priv struct CanonEntry {
+    pub key: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+@derive(Eq, Show)
+pub enum JsonRpcErr {
+    TooLarge { size: u64, limit: u64 },
+    Parse { detail: str, offset: u64 },
+    InvalidRequest { detail: str },
+    InvalidParams { detail: str },
+}
+
+pub fn JsonRpcErr.code(e: JsonRpcErr) -> i64 {
+    match e {
+        .TooLarge { .. } => -32600i64,
+        .Parse { .. } => -32700i64,
+        .InvalidRequest { .. } => -32600i64,
+        .InvalidParams { .. } => -32602i64,
+    }
+}
+
+pub fn JsonRpcErr.http_status(e: JsonRpcErr) -> u16 {
+    match e {
+        .TooLarge { .. } => 413u16,
+        .Parse { .. } | .InvalidRequest { .. } | .InvalidParams { .. } => 400u16,
+    }
+}
+
+pub fn JsonRpcErr.message(e: JsonRpcErr) -> str {
+    match e {
+        .TooLarge { size, limit } => "payload size ${size} exceeds limit ${limit}",
+        .Parse { detail, offset } => "parse error at byte ${offset}: ${detail}",
+        .InvalidRequest { detail } => "invalid request: ${detail}",
+        .InvalidParams { detail } => "invalid params: ${detail}",
+    }
+}
+
+@derive(Eq, Show)
+pub struct JsonRpcItem {
+    pub is_notification: bool,
+    pub is_client_response: bool,
+    pub id_raw: Option<str>,
+    pub method: str,
+    pub params_raw: Option<str>,
+    pub has_params: bool,
+    pub params_is_object: bool,
+    pub init_protocol_version: Option<str>,
+}
+
+priv fn map_json_bad_proto(b: std.json.Bad, src: [u8]) -> ProtocolError {
+    ProtocolError.InvalidJson {
+        detail: b.format_in(src),
+        offset: b.offset(),
+    }
+}
+
+priv fn map_json_bad_rpc(b: std.json.Bad, src: [u8]) -> JsonRpcErr {
+    JsonRpcErr.Parse {
+        detail: b.format_in(src),
+        offset: b.offset(),
+    }
+}
+
+priv fn check_single_doc(raw: [u8]) fails { ProtocolError } {
+    if raw.len() == 0u64 {
+        fail .InvalidJson { detail: "empty JSON input", offset: 0u64 }
+    }
+    let probe = std.json.Cursor.new(raw)
+    let has_doc = match try {
+        probe.next_doc()?
+    } catch {
+        b => {
+            fail map_json_bad_proto(b, raw)
+        }
+    } {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !has_doc {
+        fail .InvalidJson { detail: "empty JSON document", offset: 0u64 }
+    }
+    if !probe.at_end() {
+        fail .InvalidJson {
+            detail: "trailing tokens after JSON document",
+            offset: probe.offset(),
+        }
+    }
+}
+
+priv fn validate_cursor_recursive(cur: std.json.Cursor, src: [u8]) fails { ProtocolError } {
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad_proto(b, src)
+        }
+    }
+    match k {
+        .Null | .Bool | .Number | .Str => {
+            let scalar = cur
+            try {
+                scalar.skip_value()?
+            } catch {
+                b => {
+                    fail map_json_bad_proto(b, src)
+                }
+            }
+        },
+        .Array => {
+            let arr = cur
+            loop {
+                let elem_opt = try {
+                    arr.next_elem()?
+                } catch {
+                    b => {
+                        fail map_json_bad_proto(b, src)
+                    }
+                }
+                match elem_opt {
+                    .Some(elem) => validate_cursor_recursive(elem, src)?,
+                    .None => break,
+                }
+            }
+        },
+        .Object => {
+            let obj = cur
+            let first_key: Option<str> = .None
+            let keys: Vec<str> = Vec.new()
+            loop {
+                let field_opt = try {
+                    obj.next_field()?
+                } catch {
+                    b => {
+                        fail map_json_bad_proto(b, src)
+                    }
+                }
+                match field_opt {
+                    .Some(f) => {
+                        let key_s = try {
+                            f.key_str()?
+                        } catch {
+                            b => {
+                                fail map_json_bad_proto(b, src)
+                            }
+                        }
+                        match first_key {
+                            .None => {
+                                first_key = .Some(move key_s)
+                            },
+                            .Some(fk) => {
+                                if fk == key_s {
+                                    fail .InvalidJson {
+                                        detail: "duplicate JSON key: ${key_s}",
+                                        offset: 0u64,
+                                    }
+                                }
+                                if keys.is_empty() {
+                                    keys.push(fk.clone())
+                                    keys.push(move key_s)
+                                } else {
+                                    if keys.len() < 16u64 {
+                                        for ki in 0u64..keys.len() {
+                                            if keys[ki] == key_s {
+                                                fail .InvalidJson {
+                                                    detail: "duplicate JSON key: ${key_s}",
+                                                    offset: 0u64,
+                                                }
+                                            }
+                                        }
+                                    }
+                                    keys.push(move key_s)
+                                }
+                            },
+                        }
+                        validate_cursor_recursive(f.value, src)?
+                    },
+                    .None => break,
+                }
+            }
+            if keys.len() >= 16u64 {
+                keys.sort()
+                let n = keys.len()
+                for i in 1u64..n {
+                    if keys[i] == keys[i - 1u64] {
+                        fail .InvalidJson {
+                            detail: "duplicate JSON key: ${keys[i]}",
+                            offset: 0u64,
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+pub fn validate_json_with_limit(raw: [u8], max_bytes: u64) fails { ProtocolError } {
+    if raw.len() > max_bytes {
+        fail .PayloadTooLarge { size: raw.len(), limit: max_bytes }
+    }
+    check_single_doc(raw)?
+    validate_cursor_recursive(std.json.Cursor.new(raw), raw)?
+}
+
+pub fn validate_json_strict(raw: [u8]) fails { ProtocolError } {
+    validate_json_with_limit(raw, MAX_PAYLOAD_BYTES)?
+}
+
+priv fn canonicalize_cursor(cur: std.json.Cursor, src: [u8], mut out: std.bytes.Bytes) fails { ProtocolError } {
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad_proto(b, src)
+        }
+    }
+    match k {
+        .Null => {
+            try {
+                cur.as_null()?
+            } catch {
+                b => {
+                    fail map_json_bad_proto(b, src)
+                }
+            }
+            out.push_str("null")
+        },
+        .Bool => {
+            let v = try {
+                cur.as_bool()?
+            } catch {
+                b => {
+                    fail map_json_bad_proto(b, src)
+                }
+            }
+            if v {
+                out.push_str("true")
+            } else {
+                out.push_str("false")
+            }
+        },
+        .Number => {
+            let raw_num = try {
+                cur.raw()?
+            } catch {
+                b => {
+                    fail map_json_bad_proto(b, src)
+                }
+            }
+            out.push_bytes(raw_num)
+        },
+        .Str => {
+            let s = try {
+                cur.as_str()?
+            } catch {
+                b => {
+                    fail map_json_bad_proto(b, src)
+                }
+            }
+            std.json.push_str(mut out, s)
+        },
+        .Array => {
+            out.push_byte(91u8)
+            let arr = cur
+            let first: bool = true
+            loop {
+                let elem_opt = try {
+                    arr.next_elem()?
+                } catch {
+                    b => {
+                        fail map_json_bad_proto(b, src)
+                    }
+                }
+                match elem_opt {
+                    .Some(elem) => {
+                        if !first {
+                            out.push_byte(44u8)
+                        }
+                        first = false
+                        canonicalize_cursor(elem, src, mut out)?
+                    },
+                    .None => break,
+                }
+            }
+            out.push_byte(93u8)
+        },
+        .Object => {
+            let obj = cur
+            let entries: Vec<CanonEntry> = Vec.new()
+            let val_buf = std.bytes.Bytes.new()
+            loop {
+                let field_opt = try {
+                    obj.next_field()?
+                } catch {
+                    b => {
+                        fail map_json_bad_proto(b, src)
+                    }
+                }
+                match field_opt {
+                    .Some(f) => {
+                        let key_s = try {
+                            f.key_str()?
+                        } catch {
+                            b => {
+                                fail map_json_bad_proto(b, src)
+                            }
+                        }
+                        let start = val_buf.len()
+                        canonicalize_cursor(f.value, src, mut val_buf)?
+                        let end = val_buf.len()
+                        entries.push(CanonEntry { key: move key_s, start: start, end: end })
+                    },
+                    .None => break,
+                }
+            }
+            entries.sort_by { a, b => a.key.cmp(b.key) }
+            let n = entries.len()
+            for i in 1u64..n {
+                if entries[i].key == entries[i - 1u64].key {
+                    fail .InvalidJson {
+                        detail: "duplicate JSON key: ${entries[i].key}",
+                        offset: 0u64,
+                    }
+                }
+            }
+            let val_slice = val_buf.view_of()
+            out.push_byte(123u8)
+            for i in 0u64..n {
+                if i > 0u64 {
+                    out.push_byte(44u8)
+                }
+                std.json.push_str(mut out, entries[i].key)
+                out.push_byte(58u8)
+                out.push_bytes(val_slice[entries[i].start..entries[i].end])
+            }
+            out.push_byte(125u8)
+        },
+    }
+}
+
+pub fn canonicalize_json_into(raw: [u8], mut out: std.bytes.Bytes) fails { ProtocolError } {
+    validate_json_strict(raw)?
+    out.clear()
+    canonicalize_cursor(std.json.Cursor.new(raw), raw, mut out)?
+}
+
+pub fn canonicalize_json_bytes(raw: [u8]) -> str fails { ProtocolError } {
+    validate_json_strict(raw)?
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    canonicalize_cursor(std.json.Cursor.new(raw), raw, mut out)?
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed { .. } => {
+            fail .InvalidJson { detail: "non-UTF8 output", offset: 0u64 }
+        }
+    }
+}
+
+pub fn canonicalize_json_str(s: str) -> str fails { ProtocolError } {
+    let bytes = std.bytes.of_str(s)
+    canonicalize_json_bytes(bytes.view_of())?
+}
+
+priv fn slice_to_str(slice: [u8], src: [u8]) -> str fails { JsonRpcErr } {
+    try {
+        std.bytes.to_str(slice)?
+    } catch {
+        std.Malformed { .. } => {
+            let _ = src.len
+            fail JsonRpcErr.Parse { detail: "invalid UTF-8 slice", offset: 0u64 }
+        }
+    }
+}
+
+priv fn validate_id_cursor(cur: std.json.Cursor, src: [u8]) -> str fails { JsonRpcErr } {
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad_rpc(b, src)
+        }
+    }
+    match k {
+        .Str => {
+            let s = try {
+                cur.as_str()?
+            } catch {
+                b => {
+                    fail map_json_bad_rpc(b, src)
+                }
+            }
+            let out = std.bytes.Bytes.with_capacity(s.len().saturating_add(4u64))
+            std.json.push_str(mut out, s)
+            try {
+                out.to_str()?
+            } catch {
+                std.Malformed { .. } => {
+                    fail JsonRpcErr.Parse { detail: "invalid UTF-8 id", offset: 0u64 }
+                }
+            }
+        },
+        .Number => {
+            let raw_num = try {
+                cur.raw()?
+            } catch {
+                b => {
+                    fail map_json_bad_rpc(b, src)
+                }
+            }
+            for i in 0u64..raw_num.len {
+                if raw_num[i] == 46u8 || raw_num[i] == 101u8 || raw_num[i] == 69u8 {
+                    // Check for fractional numbers like 1.5 or 1.0
+                    if raw_num[i] == 46u8 {
+                        fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC id must not be a fractional float" }
+                    }
+                }
+            }
+            let ok_int = try {
+                let _ = cur.as_i64()?
+                true
+            } catch {
+                std.json.Bad { .. } => false
+            }
+            if !ok_int {
+                let fv = try {
+                    cur.as_f64()?
+                } catch {
+                    b => {
+                        fail map_json_bad_rpc(b, src)
+                    }
+                }
+                if !std.f64.is_finite(fv) || std.f64.trunc(fv) != fv {
+                    fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC id must be an integer or string" }
+                }
+            }
+            slice_to_str(raw_num, src)?
+        },
+        _ => {
+            fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC id must be a string or integer" }
+        },
+    }
+}
+
+priv fn extract_init_protocol_version(params_cur: std.json.Cursor, src: [u8]) -> str fails { JsonRpcErr } {
+    let k = try {
+        params_cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad_rpc(b, src)
+        }
+    }
+    if k != .Object {
+        fail JsonRpcErr.InvalidParams { detail: "initialize params must be an object" }
+    }
+    let obj = params_cur
+    let found: Option<str> = .None
+    loop {
+        let field_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad_rpc(b, src)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("protocolVersion") {
+                    let vk = try {
+                        f.value.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    if vk != .Str {
+                        fail JsonRpcErr.InvalidParams { detail: "initialize params.protocolVersion must be a string" }
+                    }
+                    let vs = try {
+                        f.value.as_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    if vs.len() == 0u64 {
+                        fail JsonRpcErr.InvalidParams { detail: "initialize params.protocolVersion must not be empty" }
+                    }
+                    found = .Some(move vs)
+                } else {
+                    let fv = f.value
+                    try {
+                        fv.skip_value()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    match found {
+        .Some(v) => v,
+        .None => {
+            fail JsonRpcErr.InvalidParams { detail: "initialize missing params.protocolVersion" }
+        },
+    }
+}
+
+priv fn validate_subtree_unique_keys(cur: std.json.Cursor, src: [u8]) fails { JsonRpcErr } {
+    try {
+        validate_cursor_recursive(cur, src)?
+    } catch {
+        ProtocolError.InvalidJson { detail, offset } => {
+            fail JsonRpcErr.Parse { detail: detail, offset: offset }
+        }
+        ProtocolError.PayloadTooLarge { size, limit } => {
+            fail JsonRpcErr.TooLarge { size: size, limit: limit }
+        }
+        ProtocolError.SchemaViolation { detail, .. }
+        | ProtocolError.HttpSecurityError { detail, .. }
+        | ProtocolError.SessionError { detail, .. }
+        | ProtocolError.Overflow { detail } => {
+            fail JsonRpcErr.Parse { detail: detail, offset: 0u64 }
+        }
+        ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. } => {
+            fail JsonRpcErr.Parse { detail: "JSON validation failed", offset: 0u64 }
+        }
+    }
+}
+
+priv fn validate_jsonrpc_item(cur: std.json.Cursor, src: [u8], in_batch: bool) -> JsonRpcItem fails { JsonRpcErr } {
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad_rpc(b, src)
+        }
+    }
+    if k != .Object {
+        fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC item must be an object" }
+    }
+    let obj = cur
+    let seen: u64 = 0u64
+    let jsonrpc_val: Option<str> = .None
+    let id_raw: Option<str> = .None
+    let method_val: Option<str> = .None
+    let params_raw: Option<str> = .None
+    let has_params: bool = false
+    let params_is_object: bool = false
+    let params_scalar_bad: bool = false
+    let has_result: bool = false
+    let has_error: bool = false
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+
+    loop {
+        let field_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad_rpc(b, src)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("jsonrpc") {
+                    if (seen & 1u64) != 0u64 {
+                        fail JsonRpcErr.Parse { detail: "duplicate JSON key: jsonrpc", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    let vk = try {
+                        f.value.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    if vk != .Str {
+                        fail JsonRpcErr.InvalidRequest { detail: "jsonrpc must be a string" }
+                    }
+                    let vs = try {
+                        f.value.as_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    jsonrpc_val = .Some(move vs)
+                } else if f.key_eq("id") {
+                    if (seen & 2u64) != 0u64 {
+                        fail JsonRpcErr.Parse { detail: "duplicate JSON key: id", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    let id_s = validate_id_cursor(f.value, src)?
+                    id_raw = .Some(move id_s)
+                } else if f.key_eq("method") {
+                    if (seen & 4u64) != 0u64 {
+                        fail JsonRpcErr.Parse { detail: "duplicate JSON key: method", offset: 0u64 }
+                    }
+                    seen = seen | 4u64
+                    let vk = try {
+                        f.value.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    if vk != .Str {
+                        fail JsonRpcErr.InvalidRequest { detail: "method must be a string" }
+                    }
+                    let ms = try {
+                        f.value.as_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    if ms.len() == 0u64 {
+                        fail JsonRpcErr.InvalidRequest { detail: "method must not be empty" }
+                    }
+                    method_val = .Some(move ms)
+                } else if f.key_eq("params") {
+                    if (seen & 8u64) != 0u64 {
+                        fail JsonRpcErr.Parse { detail: "duplicate JSON key: params", offset: 0u64 }
+                    }
+                    seen = seen | 8u64
+                    has_params = true
+                    let pk = try {
+                        f.value.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    if pk == .Object {
+                        params_is_object = true
+                        validate_subtree_unique_keys(f.value, src)?
+                        let raw_p = try {
+                            f.value.raw()?
+                        } catch {
+                            b => {
+                                fail map_json_bad_rpc(b, src)
+                            }
+                        }
+                        params_raw = .Some(slice_to_str(raw_p, src)?)
+                    } else if pk == .Array {
+                        params_is_object = false
+                        validate_subtree_unique_keys(f.value, src)?
+                        let raw_p = try {
+                            f.value.raw()?
+                        } catch {
+                            b => {
+                                fail map_json_bad_rpc(b, src)
+                            }
+                        }
+                        params_raw = .Some(slice_to_str(raw_p, src)?)
+                    } else {
+                        params_scalar_bad = true
+                        let fv = f.value
+                        try {
+                            fv.skip_value()?
+                        } catch {
+                            b => {
+                                fail map_json_bad_rpc(b, src)
+                            }
+                        }
+                    }
+                } else if f.key_eq("result") {
+                    if (seen & 16u64) != 0u64 {
+                        fail JsonRpcErr.Parse { detail: "duplicate JSON key: result", offset: 0u64 }
+                    }
+                    seen = seen | 16u64
+                    has_result = true
+                    validate_subtree_unique_keys(f.value, src)?
+                } else if f.key_eq("error") {
+                    if (seen & 32u64) != 0u64 {
+                        fail JsonRpcErr.Parse { detail: "duplicate JSON key: error", offset: 0u64 }
+                    }
+                    seen = seen | 32u64
+                    let ek = try {
+                        f.value.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    if ek != .Object {
+                        fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC error field must be an object" }
+                    }
+                    has_error = true
+                    validate_subtree_unique_keys(f.value, src)?
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad_rpc(b, src)
+                        }
+                    }
+                    match unknown_first {
+                        .None => {
+                            unknown_first = .Some(move key_s)
+                        },
+                        .Some(uf) => {
+                            if uf == key_s {
+                                fail JsonRpcErr.Parse { detail: "duplicate JSON key: ${key_s}", offset: 0u64 }
+                            }
+                            if unknown_extra.is_empty() {
+                                unknown_extra.push(uf.clone())
+                                unknown_extra.push(move key_s)
+                            } else {
+                                for ki in 0u64..unknown_extra.len() {
+                                    if unknown_extra[ki] == key_s {
+                                        fail JsonRpcErr.Parse { detail: "duplicate JSON key: ${key_s}", offset: 0u64 }
+                                    }
+                                }
+                                unknown_extra.push(move key_s)
+                            }
+                        },
+                    }
+                    validate_subtree_unique_keys(f.value, src)?
+                }
+            },
+            .None => break,
+        }
+    }
+
+    match unknown_first {
+        .Some(u) => {
+            fail JsonRpcErr.InvalidRequest {
+                detail: "unknown JSON-RPC top-level field: ${u}",
+            }
+        },
+        .None => {},
+    }
+
+    match jsonrpc_val {
+        .Some(v) => {
+            if v != "2.0" {
+                fail JsonRpcErr.InvalidRequest { detail: "jsonrpc must be '2.0'" }
+            }
+        },
+        .None => {
+            fail JsonRpcErr.InvalidRequest { detail: "missing required jsonrpc field" }
+        },
+    }
+
+    match method_val {
+        .Some(m) => {
+            if has_result || has_error {
+                fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC request must not include result or error" }
+            }
+            if m == "initialize" {
+                if in_batch {
+                    fail JsonRpcErr.InvalidRequest { detail: "initialize is forbidden inside a batch" }
+                }
+                if id_raw.is_none() {
+                    fail JsonRpcErr.InvalidRequest { detail: "initialize must include an id" }
+                }
+                if !has_params || !params_is_object || params_scalar_bad {
+                    fail JsonRpcErr.InvalidParams { detail: "initialize requires an object params" }
+                }
+                let init_ver = match params_raw {
+                    .Some(pr) => {
+                        let pr_bytes = std.bytes.of_str(pr)
+                        let pr_slice = pr_bytes.view_of()
+                        extract_init_protocol_version(std.json.Cursor.new(pr_slice), pr_slice)?
+                    },
+                    .None => {
+                        fail JsonRpcErr.InvalidParams { detail: "initialize requires an object params" }
+                    },
+                }
+                return JsonRpcItem {
+                    is_notification: false,
+                    is_client_response: false,
+                    id_raw: id_raw,
+                    method: m,
+                    params_raw: params_raw,
+                    has_params: true,
+                    params_is_object: true,
+                    init_protocol_version: .Some(move init_ver),
+                }
+            }
+            if params_scalar_bad {
+                fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC params must be an object or array" }
+            }
+            let is_notif = id_raw.is_none()
+            JsonRpcItem {
+                is_notification: is_notif,
+                is_client_response: false,
+                id_raw: id_raw,
+                method: m,
+                params_raw: params_raw,
+                has_params: has_params,
+                params_is_object: params_is_object,
+                init_protocol_version: .None,
+            }
+        },
+        .None => {
+            if has_params {
+                fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC response must not include params" }
+            }
+            if id_raw.is_none() {
+                fail JsonRpcErr.InvalidRequest { detail: "missing method in JSON-RPC request" }
+            }
+            if has_result == has_error {
+                fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC message must have method or exactly one of result/error" }
+            }
+            JsonRpcItem {
+                is_notification: false,
+                is_client_response: true,
+                id_raw: id_raw,
+                method: "",
+                params_raw: .None,
+                has_params: false,
+                params_is_object: false,
+                init_protocol_version: .None,
+            }
+        },
+    }
+}
+
+pub fn parse_jsonrpc_payload(raw: [u8], max_bytes: u64, allow_batch: bool) -> (bool, Vec<JsonRpcItem>) fails { JsonRpcErr } {
+    if raw.len() > max_bytes {
+        fail JsonRpcErr.TooLarge { size: raw.len(), limit: max_bytes }
+    }
+    if raw.len() == 0u64 {
+        fail JsonRpcErr.Parse { detail: "empty JSON input", offset: 0u64 }
+    }
+    let probe = std.json.Cursor.new(raw)
+    let has_doc = match try {
+        probe.next_doc()?
+    } catch {
+        b => {
+            fail map_json_bad_rpc(b, raw)
+        }
+    } {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !has_doc {
+        fail JsonRpcErr.Parse { detail: "empty JSON document", offset: 0u64 }
+    }
+    if !probe.at_end() {
+        fail JsonRpcErr.Parse {
+            detail: "trailing tokens after JSON document",
+            offset: probe.offset(),
+        }
+    }
+    let root = std.json.Cursor.new(raw)
+
+    let rk = try {
+        root.kind()?
+    } catch {
+        b => {
+            fail map_json_bad_rpc(b, raw)
+        }
+    }
+    match rk {
+        .Object => {
+            let item = validate_jsonrpc_item(root, raw, false)?
+            let items: Vec<JsonRpcItem> = Vec.new()
+            items.push(move item)
+            (false, move items)
+        },
+        .Array => {
+            if !allow_batch {
+                fail JsonRpcErr.InvalidRequest {
+                    detail: "JSON-RPC batching is not permitted for this session/protocol version",
+                }
+            }
+            let arr = root
+            let items: Vec<JsonRpcItem> = Vec.new()
+            loop {
+                let elem_opt = try {
+                    arr.next_elem()?
+                } catch {
+                    b => {
+                        fail map_json_bad_rpc(b, raw)
+                    }
+                }
+                match elem_opt {
+                    .Some(elem) => {
+                        let item = validate_jsonrpc_item(elem, raw, true)?
+                        items.push(move item)
+                    },
+                    .None => break,
+                }
+            }
+            if items.is_empty() {
+                fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC batch array must not be empty" }
+            }
+            (true, move items)
+        },
+        _ => {
+            fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC payload must be an object or array" }
+        },
+    }
+}
+
+pub fn validate_jsonrpc_for_cli(raw: [u8], protocol_version: str) -> JsonRpcCheckResult fails { JsonRpcErr } {
+    let allow_batch = match parse_proto_version(protocol_version) {
+        .Some(v) => !is_version_at_least_2025_06_18(v),
+        .None => false,
+    }
+    let (is_batch, items) = parse_jsonrpc_payload(raw, MAX_PAYLOAD_BYTES, allow_batch)?
+    if is_batch {
+        return JsonRpcCheckResult {
+            kind: "batch",
+            is_batch: true,
+            is_notification: false,
+            method: .None,
+        }
+    }
+    let first = items[0u64]
+    if first.is_notification {
+        JsonRpcCheckResult {
+            kind: "notification",
+            is_batch: false,
+            is_notification: true,
+            method: .Some(first.method.clone()),
+        }
+    } else if first.is_client_response {
+        JsonRpcCheckResult {
+            kind: "response",
+            is_batch: false,
+            is_notification: false,
+            method: .None,
+        }
+    } else {
+        JsonRpcCheckResult {
+            kind: "request",
+            is_batch: false,
+            is_notification: false,
+            method: .Some(first.method.clone()),
+        }
+    }
+}

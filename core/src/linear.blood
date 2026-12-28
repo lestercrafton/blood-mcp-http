@@ -1,0 +1,207 @@
+namespace core
+
+pub linear struct ResponsePermit {
+    priv request_id: u64,
+    priv method: str,
+    priv path: str,
+    priv session_id: Option<str>,
+    priv protocol_version: Option<str>,
+}
+
+pub linear struct SessionLease {
+    priv session_id: str,
+    priv version: str,
+    priv next_seq: u64,
+    priv terminated: bool,
+}
+
+pub fn ResponsePermit.request_seq(p: ResponsePermit) -> u64 {
+    p.request_id
+}
+
+pub fn SessionLease.id(l: SessionLease) -> str {
+    l.session_id.clone()
+}
+
+pub fn SessionLease.proto_version(l: SessionLease) -> str {
+    l.version.clone()
+}
+
+pub fn SessionLease.seq(l: SessionLease) -> u64 {
+    l.next_seq
+}
+
+pub fn issue_permit(req_id: u64, req: HttpRequest) -> ResponsePermit {
+    let _ = req.headers.len()
+    ResponsePermit {
+        request_id: req_id,
+        method: req.method.clone(),
+        path: req.path.clone(),
+        session_id: .None,
+        protocol_version: .None,
+    }
+}
+
+priv fn clone_opt_str(o: Option<str>) -> Option<str> {
+    match o {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+pub fn finish_json_response(
+    move permit: ResponsePermit,
+    status: u16,
+    session_id: Option<str>,
+    proto_version: Option<str>,
+    body: str,
+    extra_headers: Vec<HttpHeader>,
+) -> HttpResponse {
+    let ResponsePermit {
+        request_id: _,
+        method: _,
+        path: _,
+        session_id: _,
+        protocol_version: _,
+    } = move permit
+    let headers: Vec<HttpHeader> = Vec.with_capacity(extra_headers.len())
+    for i in 0u64..extra_headers.len() {
+        headers.push(extra_headers[i].clone())
+    }
+    HttpResponse {
+        status: status,
+        headers: move headers,
+        content_type: "application/json",
+        body: body.clone(),
+        sse_events: Vec.new(),
+        session_id: clone_opt_str(session_id),
+        protocol_version: clone_opt_str(proto_version),
+    }
+}
+
+pub fn finish_sse_response_with_scratch(
+    move permit: ResponsePermit,
+    status: u16,
+    session_id: Option<str>,
+    proto_version: Option<str>,
+    events: Vec<SseEvent>,
+    extra_headers: Vec<HttpHeader>,
+    mut scratch: std.bytes.Bytes,
+) -> HttpResponse {
+    let ResponsePermit {
+        request_id: _,
+        method: _,
+        path: _,
+        session_id: _,
+        protocol_version: _,
+    } = move permit
+    let headers: Vec<HttpHeader> = Vec.with_capacity(extra_headers.len().saturating_add(1u64))
+    let has_cache_control: bool = false
+    for i in 0u64..extra_headers.len() {
+        if std.text.eq_ignore_ascii_case(extra_headers[i].name, "cache-control") {
+            has_cache_control = true
+        }
+        headers.push(extra_headers[i].clone())
+    }
+    if !has_cache_control {
+        headers.push(HttpHeader { name: "Cache-Control", value: "no-cache" })
+    }
+    let copied_events: Vec<SseEvent> = Vec.with_capacity(events.len())
+    for i in 0u64..events.len() {
+        copied_events.push(events[i].clone())
+    }
+    let wire_body = try {
+        format_sse_stream_into(copied_events, mut scratch)?
+    } catch {
+        ProtocolError.InvalidJson { detail, .. }
+        | ProtocolError.SchemaViolation { detail, .. }
+        | ProtocolError.HttpSecurityError { detail, .. }
+        | ProtocolError.SessionError { detail, .. }
+        | ProtocolError.Overflow { detail } => "event: error\ndata: ${detail}\n\n"
+        ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. } => "event: error\ndata: sse_format_error\n\n"
+    }
+    HttpResponse {
+        status: status,
+        headers: move headers,
+        content_type: "text/event-stream",
+        body: move wire_body,
+        sse_events: move copied_events,
+        session_id: clone_opt_str(session_id),
+        protocol_version: clone_opt_str(proto_version),
+    }
+}
+
+pub fn finish_sse_response(
+    move permit: ResponsePermit,
+    status: u16,
+    session_id: Option<str>,
+    proto_version: Option<str>,
+    events: Vec<SseEvent>,
+    extra_headers: Vec<HttpHeader>,
+) -> HttpResponse {
+    let scratch = std.bytes.Bytes.with_capacity(256u64)
+    finish_sse_response_with_scratch(
+        move permit,
+        status,
+        session_id,
+        proto_version,
+        events,
+        extra_headers,
+        mut scratch,
+    )
+}
+
+pub fn finish_empty_response(
+    move permit: ResponsePermit,
+    status: u16,
+    session_id: Option<str>,
+    proto_version: Option<str>,
+    extra_headers: Vec<HttpHeader>,
+) -> HttpResponse {
+    let ResponsePermit {
+        request_id: _,
+        method: _,
+        path: _,
+        session_id: _,
+        protocol_version: _,
+    } = move permit
+    let headers: Vec<HttpHeader> = Vec.with_capacity(extra_headers.len())
+    for i in 0u64..extra_headers.len() {
+        headers.push(extra_headers[i].clone())
+    }
+    HttpResponse {
+        status: status,
+        headers: move headers,
+        content_type: "",
+        body: "",
+        sse_events: Vec.new(),
+        session_id: clone_opt_str(session_id),
+        protocol_version: clone_opt_str(proto_version),
+    }
+}
+
+pub fn checkout_session_lease(mut engine: McpHttpEngine, session_id: str) -> SessionLease fails { ProtocolError } {
+    engine.checkout_lease_internal(session_id)?
+}
+
+pub fn commit_session_lease(mut engine: McpHttpEngine, move lease: SessionLease, next_seq: u64) {
+    let SessionLease {
+        session_id,
+        version: _,
+        next_seq: _,
+        terminated,
+    } = move lease
+    engine.commit_lease_internal(session_id, next_seq, terminated)
+}
+
+pub fn terminate_session_lease(mut engine: McpHttpEngine, move lease: SessionLease) {
+    let SessionLease {
+        session_id,
+        version: _,
+        next_seq: _,
+        terminated: _,
+    } = move lease
+    engine.terminate_lease_internal(session_id)
+}

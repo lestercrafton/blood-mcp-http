@@ -1,0 +1,335 @@
+namespace core
+
+pub fn is_terminal_task_status(s: TaskStatus) -> bool {
+    match s {
+        .Completed | .Failed | .Cancelled => true,
+        .Submitted | .Working | .InputRequired => false,
+    }
+}
+
+pub fn is_valid_task_transition(from: TaskStatus, to: TaskStatus) -> bool {
+    match from {
+        .Submitted => match to {
+            .Working | .InputRequired | .Completed | .Failed | .Cancelled => true,
+            .Submitted => false,
+        },
+        .Working => match to {
+            .InputRequired | .Completed | .Failed | .Cancelled => true,
+            .Submitted | .Working => false,
+        },
+        .InputRequired => match to {
+            .Working | .Completed | .Failed | .Cancelled => true,
+            .Submitted | .InputRequired => false,
+        },
+        .Completed | .Failed | .Cancelled => false,
+    }
+}
+
+pub fn transition_task_record(
+    mut rec: TaskRecord,
+    next_status_str: str,
+    detail: Option<str>,
+    now_ms: u64,
+) fails { ProtocolError } {
+    let from_st = match parse_task_status(rec.status) {
+        .Some(s) => s,
+        .None => {
+            fail .TaskTransitionError {
+                task_id: rec.task_id.clone(),
+                from_status: rec.status.clone(),
+                to_status: next_status_str.clone(),
+            }
+        },
+    }
+    let to_st = match parse_task_status(next_status_str) {
+        .Some(s) => s,
+        .None => {
+            fail .TaskTransitionError {
+                task_id: rec.task_id.clone(),
+                from_status: rec.status.clone(),
+                to_status: next_status_str.clone(),
+            }
+        },
+    }
+    if !is_valid_task_transition(from_st, to_st) {
+        fail .TaskTransitionError {
+            task_id: rec.task_id.clone(),
+            from_status: rec.status.clone(),
+            to_status: next_status_str.clone(),
+        }
+    }
+    rec.status = task_status_str(to_st)
+    rec.last_updated_at_ms = now_ms
+    match detail {
+        .Some(msg) => rec.status_message = .Some(msg.clone()),
+        .None => {},
+    }
+}
+
+pub fn write_task_record_json(mut w: std.json.Writer, rec: TaskRecord) {
+    w.begin_object()
+    w.field_str("taskId", rec.task_id)
+    w.field_str("status", rec.status)
+    match rec.status_message {
+        .Some(msg) => w.field_str("statusMessage", msg),
+        .None => {},
+    }
+    w.field_u64("pollInterval", rec.poll_interval_ms)
+    w.field_u64("createdAt", rec.created_at_ms)
+    w.field_u64("lastUpdatedAt", rec.last_updated_at_ms)
+    match rec.input_prompt {
+        .Some(p) => w.field_str("inputPrompt", p),
+        .None => {},
+    }
+    match rec.input_schema_json {
+        .Some(sj) => {
+            try {
+                w.field_raw("inputSchema", sj)?
+            } catch {
+                std.json.Bad { .. } => w.field_null("inputSchema")
+            }
+        },
+        .None => {},
+    }
+    match rec.result_json {
+        .Some(rj) => {
+            try {
+                w.field_raw("result", rj)?
+            } catch {
+                std.json.Bad { .. } => w.field_null("result")
+            }
+        },
+        .None => {},
+    }
+    match rec.error_json {
+        .Some(ej) => {
+            try {
+                w.field_raw("error", ej)?
+            } catch {
+                std.json.Bad { .. } => w.field_null("error")
+            }
+        },
+        .None => {},
+    }
+    w.end_object()
+}
+
+pub fn task_record_to_wire_json(rec: TaskRecord) -> str {
+    let w = std.json.Writer.with_capacity(256u64)
+    write_task_record_json(mut w, rec)
+    w.finish()
+}
+
+pub fn tasks_list_to_wire_json(tasks: Vec<TaskRecord>) -> str {
+    let w = std.json.Writer.with_capacity(256u64)
+    w.begin_object()
+    w.key("tasks")
+    w.begin_array()
+    for i in 0u64..tasks.len() {
+        write_task_record_json(mut w, tasks[i])
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn map_task_bad(b: std.json.Bad, src: [u8]) -> ProtocolError {
+    ProtocolError.InvalidJson {
+        detail: b.format_in(src),
+        offset: b.offset(),
+    }
+}
+
+pub fn parse_listen_subscription(
+    sub_id: str,
+    session_id: str,
+    params_raw_opt: Option<str>,
+) -> SubscriptionRecord fails { ProtocolError } {
+    let tools_list: bool = false
+    let prompts_list: bool = false
+    let resources_list: bool = false
+    let res_uris: Vec<str> = Vec.new()
+    let inc_tasks: bool = false
+
+    let raw_p = match params_raw_opt {
+        .Some(s) => s,
+        .None => {
+            return SubscriptionRecord {
+                subscription_id: sub_id.clone(),
+                session_id: session_id.clone(),
+                tools_list_changed: false,
+                prompts_list_changed: false,
+                resources_list_changed: false,
+                resource_uris: Vec.new(),
+                include_tasks: false,
+            }
+        },
+    }
+
+    let pbytes = std.bytes.of_str(raw_p)
+    let psrc = pbytes.view_of()
+    let cur = std.json.Cursor.new(psrc)
+    let pk = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_task_bad(b, psrc)
+        }
+    }
+    if pk != .Object {
+        fail .SchemaViolation {
+            detail: "subscriptions/listen params must be an object",
+            path: "/params",
+        }
+    }
+    let obj = cur
+    loop {
+        let field_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail map_task_bad(b, psrc)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("toolsListChanged") {
+                    tools_list = try {
+                        f.value.as_bool()?
+                    } catch {
+                        _ => {
+                            fail .SchemaViolation {
+                                detail: "toolsListChanged must be boolean",
+                                path: "/params/toolsListChanged",
+                            }
+                        }
+                    }
+                } else if f.key_eq("promptsListChanged") {
+                    prompts_list = try {
+                        f.value.as_bool()?
+                    } catch {
+                        _ => {
+                            fail .SchemaViolation {
+                                detail: "promptsListChanged must be boolean",
+                                path: "/params/promptsListChanged",
+                            }
+                        }
+                    }
+                } else if f.key_eq("resourcesListChanged") {
+                    resources_list = try {
+                        f.value.as_bool()?
+                    } catch {
+                        _ => {
+                            fail .SchemaViolation {
+                                detail: "resourcesListChanged must be boolean",
+                                path: "/params/resourcesListChanged",
+                            }
+                        }
+                    }
+                } else if f.key_eq("includeTasks") {
+                    inc_tasks = try {
+                        f.value.as_bool()?
+                    } catch {
+                        _ => {
+                            fail .SchemaViolation {
+                                detail: "includeTasks must be boolean",
+                                path: "/params/includeTasks",
+                            }
+                        }
+                    }
+                } else if f.key_eq("resourceSubscriptions") {
+                    let rk = try {
+                        f.value.kind()?
+                    } catch {
+                        b => {
+                            fail map_task_bad(b, psrc)
+                        }
+                    }
+                    if rk != .Array {
+                        fail .SchemaViolation {
+                            detail: "resourceSubscriptions must be an array of strings",
+                            path: "/params/resourceSubscriptions",
+                        }
+                    }
+                    let arr = f.value
+                    loop {
+                        let elem_opt = try {
+                            arr.next_elem()?
+                        } catch {
+                            b => {
+                                fail map_task_bad(b, psrc)
+                            }
+                        }
+                        match elem_opt {
+                            .Some(elem) => {
+                                let uri = try {
+                                    elem.as_str()?
+                                } catch {
+                                    _ => {
+                                        fail .SchemaViolation {
+                                            detail: "resourceSubscriptions items must be strings",
+                                            path: "/params/resourceSubscriptions",
+                                        }
+                                    }
+                                }
+                                res_uris.push(move uri)
+                            },
+                            .None => break,
+                        }
+                    }
+                } else if f.key_eq("_meta") {
+                    let fv = f.value
+                    try {
+                        fv.skip_value()?
+                    } catch {
+                        b => {
+                            fail map_task_bad(b, psrc)
+                        }
+                    }
+                } else {
+                    let k = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_task_bad(b, psrc)
+                        }
+                    }
+                    fail .SchemaViolation {
+                        detail: "unknown subscriptions/listen field '${k}'",
+                        path: "/params/${k}",
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+
+    SubscriptionRecord {
+        subscription_id: sub_id.clone(),
+        session_id: session_id.clone(),
+        tools_list_changed: tools_list,
+        prompts_list_changed: prompts_list,
+        resources_list_changed: resources_list,
+        resource_uris: move res_uris,
+        include_tasks: inc_tasks,
+    }
+}
+
+pub fn subscription_matches(sub: SubscriptionRecord, method: str, resource_uri: Option<str>) -> bool {
+    if method == "notifications/tools/list_changed" {
+        sub.tools_list_changed
+    } else if method == "notifications/prompts/list_changed" {
+        sub.prompts_list_changed
+    } else if method == "notifications/resources/list_changed" {
+        sub.resources_list_changed
+    } else if method == "notifications/resources/updated" {
+        match resource_uri {
+            .Some(u) => sub.resource_uris.contains(u),
+            .None => false,
+        }
+    } else if method == "notifications/tasks" || method == "notifications/tasks/status" {
+        sub.include_tasks
+    } else {
+        false
+    }
+}

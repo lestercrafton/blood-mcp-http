@@ -1,0 +1,7 @@
+namespace neg
+
+pub fn double_use_lease(mut eng: core.McpHttpEngine, sid: str) fails { core.ProtocolError } {
+    let lease = core.checkout_session_lease(mut eng, sid)?
+    core.terminate_session_lease(mut eng, move lease)
+    core.commit_session_lease(mut eng, move lease, 1u64)
+}

@@ -1,0 +1,326 @@
+namespace cli
+
+priv fn sample_post_headers_json() -> str {
+    "[{\"name\":\"Host\",\"value\":\"127.0.0.1:8765\"},{\"name\":\"Origin\",\"value\":\"http://127.0.0.1:8765\"},{\"name\":\"Content-Type\",\"value\":\"application/json\"},{\"name\":\"Accept\",\"value\":\"application/json, text/event-stream\"}]"
+}
+
+priv fn sample_init_req_json() -> str {
+    "{\"method\":\"POST\",\"path\":\"/mcp\",\"headers\":${sample_post_headers_json()},\"body\":\"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"initialize\\\",\\\"params\\\":{\\\"protocolVersion\\\":\\\"2026-07-28\\\"}}\"}"
+}
+
+test "cli validate handles http jsonrpc and schema with exit 0 and 1" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        std.sys.Stdio.CaptureControl.feed_text("{\"kind\":\"http\",\"req\":${sample_init_req_json()}}")
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"ok\":true")
+        assert out.contains("\"exit_code\":0")
+        assert out.contains("\"status\":200")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        let bad_req = "{\"method\":\"POST\",\"path\":\"/mcp\",\"headers\":[{\"name\":\"Host\",\"value\":\"127.0.0.1:8765\"},{\"name\":\"Origin\",\"value\":\"https://evil.example\"},{\"name\":\"Content-Type\",\"value\":\"application/json\"},{\"name\":\"Accept\",\"value\":\"application/json, text/event-stream\"}],\"body\":\"{}\"}"
+        std.sys.Stdio.CaptureControl.feed_text("{\"kind\":\"http\",\"req\":${bad_req}}")
+        let code = run_cli()
+        assert code == 1u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"ok\":false")
+        assert out.contains("\"exit_code\":1")
+        assert out.contains("\"status\":403")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        std.sys.Stdio.CaptureControl.feed_text("{\"kind\":\"jsonrpc\",\"protocol_version\":\"2026-07-28\",\"payload_json\":\"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"ping\\\"}\"}")
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"ok\":true")
+        assert out.contains("ok (request)")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        std.sys.Stdio.CaptureControl.feed_text("{\"kind\":\"jsonrpc\",\"protocol_version\":\"2026-07-28\",\"payload_json\":\"[{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"ping\\\"}]\"}")
+        let code = run_cli()
+        assert code == 1u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"ok\":false")
+        assert out.contains("\"status\":400")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        std.sys.Stdio.CaptureControl.feed_text("{\"kind\":\"schema\",\"schema_json\":\"{\\\"type\\\":\\\"object\\\",\\\"required\\\":[\\\"x\\\"],\\\"properties\\\":{\\\"x\\\":{\\\"type\\\":\\\"integer\\\",\\\"minimum\\\":1}}}\",\"instance_json\":\"{\\\"x\\\":5}\"}")
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"ok\":true")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        std.sys.Stdio.CaptureControl.feed_text("{\"kind\":\"schema\",\"schema_json\":\"{\\\"type\\\":\\\"integer\\\"}\",\"instance_json\":\"1.5\"}")
+        let code = run_cli()
+        assert code == 1u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"ok\":false")
+        assert out.contains("\"exit_code\":1")
+    }
+}
+
+test "cli dispatch supports single and batch requests with defaults and exit codes" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("dispatch")
+        std.sys.Stdio.CaptureControl.feed_text(sample_init_req_json())
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"status\":200")
+        assert out.contains("\"session_id\":\"mcp-sess-1\"")
+        assert out.contains("\"protocol_version\":\"2026-07-28\"")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("dispatch")
+        let bad_path = "{\"method\":\"GET\",\"path\":\"/wrong\",\"headers\":[{\"name\":\"Host\",\"value\":\"127.0.0.1:8765\"},{\"name\":\"Accept\",\"value\":\"text/event-stream\"}],\"body\":\"\"}"
+        std.sys.Stdio.CaptureControl.feed_text(bad_path)
+        let code = run_cli()
+        assert code == 1u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"status\":404")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("dispatch")
+        let req2 = "{\"method\":\"POST\",\"path\":\"/mcp\",\"headers\":[{\"name\":\"Host\",\"value\":\"127.0.0.1:8765\"},{\"name\":\"Content-Type\",\"value\":\"application/json\"},{\"name\":\"Accept\",\"value\":\"application/json, text/event-stream\"},{\"name\":\"Mcp-Session-Id\",\"value\":\"mcp-sess-1\"},{\"name\":\"MCP-Protocol-Version\",\"value\":\"2026-07-28\"}],\"body\":\"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"method\\\":\\\"ping\\\"}\",\"now_ms\":10}"
+        let batch_inp = "{\"config\":{\"rate_limit_max\":5,\"rate_limit_window_ms\":1000},\"requests\":[${sample_init_req_json()},${req2}]}"
+        std.sys.Stdio.CaptureControl.feed_text(batch_inp)
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"ok\":true")
+        assert out.contains("\"exit_code\":0")
+        assert out.contains("\"responses\":[")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("dispatch")
+        let req_bad_method = "{\"method\":\"POST\",\"path\":\"/mcp\",\"headers\":[{\"name\":\"Host\",\"value\":\"127.0.0.1:8765\"},{\"name\":\"Content-Type\",\"value\":\"application/json\"},{\"name\":\"Accept\",\"value\":\"application/json, text/event-stream\"},{\"name\":\"Mcp-Session-Id\",\"value\":\"mcp-sess-1\"},{\"name\":\"MCP-Protocol-Version\",\"value\":\"2026-07-28\"}],\"body\":\"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"method\\\":\\\"nonexistent/method\\\"}\"}"
+        let batch_inp = "{\"requests\":[${sample_init_req_json()},${req_bad_method}]}"
+        std.sys.Stdio.CaptureControl.feed_text(batch_inp)
+        let code = run_cli()
+        assert code == 1u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"ok\":false")
+        assert out.contains("\"exit_code\":1")
+        assert out.contains("-32601")
+    }
+}
+
+test "cli conformance accepts empty stdin and empty object and rejects unknown field" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("conformance")
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"passed\":true")
+        assert out.contains("\"failed\":0")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("conformance")
+        std.sys.Stdio.CaptureControl.feed_text("  {} \n")
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"passed\":true")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("conformance")
+        std.sys.Stdio.CaptureControl.feed_text("{\"extra\":1}")
+        let code = run_cli()
+        assert code == 2u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"exit_code\":2")
+        assert out.contains("unknown conformance field")
+    }
+}
+
+test "cli session handles all 7 ops error recovery and trailing EOF line" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("--session")
+        let l1 = "{\"op\":\"http\",\"req\":${sample_init_req_json()}}"
+        let l2 = "{\"op\":\"validate_schema\",\"schema_json\":\"{\\\"type\\\":\\\"string\\\"}\",\"instance_json\":\"123\"}"
+        let l3 = "{\"op\":\"validate_jsonrpc\",\"protocol_version\":\"2026-07-28\",\"payload_json\":\"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"notifications/initialized\\\"}\"}"
+        let l4 = "{\"op\":\"notify\",\"session_id\":\"mcp-sess-1\",\"method\":\"notifications/tools/list_changed\",\"params_json\":\"{}\",\"resource_uri\":null}"
+        let l5 = "{\"op\":\"http\",\"req\":{\"method\":\"POST\",\"path\":\"/mcp\",\"headers\":[{\"name\":\"Host\",\"value\":\"127.0.0.1:8765\"},{\"name\":\"Content-Type\",\"value\":\"application/json\"},{\"name\":\"Accept\",\"value\":\"application/json, text/event-stream\"},{\"name\":\"Mcp-Session-Id\",\"value\":\"mcp-sess-1\"},{\"name\":\"MCP-Protocol-Version\",\"value\":\"2026-07-28\"}],\"body\":\"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"approval_task\\\",\\\"arguments\\\":{\\\"action\\\":\\\"deploy\\\",\\\"auto_advance\\\":false},\\\"task\\\":{\\\"ttl\\\":5000}}}\"}}"
+        let l6 = "{\"op\":\"advance_task\",\"session_id\":\"mcp-sess-1\",\"task_id\":\"task-mcp-sess-1-1\",\"status\":\"working\",\"detail\":\"started\"}"
+        let l7 = "{\"op\":\"unknown_op\"}"
+        let l8 = "{\"op\":\"reset\"}"
+        let l9 = "{\"op\":\"conformance\"}"
+        let stream = "${l1}\n${l2}\n${l3}\n${l4}\n${l5}\n${l6}\n${l7}\n${l8}\n${l9}"
+        std.sys.Stdio.CaptureControl.feed_text(stream)
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        let lines = out.split("\n")
+        assert lines.len() == 10u64
+
+        assert lines[0u64].contains("\"ok\":true")
+        assert lines[0u64].contains("\"mcp-sess-1\"")
+
+        assert lines[1u64].contains("\"ok\":false")
+        assert lines[1u64].contains("\"exit_code\":1")
+        assert lines[1u64].contains("\"valid\":false")
+
+        assert lines[2u64].contains("\"ok\":true")
+        assert lines[2u64].contains("\"kind\":\"notification\"")
+
+        assert lines[3u64].contains("\"ok\":true")
+        assert lines[3u64].contains("\"queued\":0")
+
+        assert lines[4u64].contains("\"ok\":true")
+        assert lines[4u64].contains("task-mcp-sess-1-1")
+
+        assert lines[5u64].contains("\"ok\":true")
+        assert lines[5u64].contains("\"status\":\"working\"")
+
+        assert lines[6u64].contains("\"ok\":false")
+        assert lines[6u64].contains("\"exit_code\":2")
+        assert lines[6u64].contains("unknown SessionCommand op")
+
+        assert lines[7u64].contains("\"ok\":true")
+        assert lines[7u64].contains("\"reset\":true")
+
+        assert lines[8u64].contains("\"ok\":true")
+        assert lines[8u64].contains("\"passed\":true")
+    }
+}
+
+test "cli rejects missing args extra args unknown subcmd bad json unknown fields duplicate keys and >1 MiB with exit 2" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let code = run_cli()
+        assert code == 2u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"exit_code\":2")
+        let err = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert err.contains("blood-mcp-http error:")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        std.sys.Env.TestControl.push_arg("extra")
+        let code = run_cli()
+        assert code == 2u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"exit_code\":2")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("bogus")
+        let code = run_cli()
+        assert code == 2u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("unknown subcommand")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        std.sys.Stdio.CaptureControl.feed_text("{\"kind\":NaN}")
+        let code = run_cli()
+        assert code == 2u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"exit_code\":2")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("dispatch")
+        std.sys.Stdio.CaptureControl.feed_text("{\"method\":\"GET\",\"path\":\"/mcp\",\"headers\":[],\"body\":\"\",\"smuggled\":1}")
+        let code = run_cli()
+        assert code == 2u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("unknown dispatch field")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        std.sys.Stdio.CaptureControl.feed_text("{\"kind\":\"schema\",\"\\u006b\\u0069\\u006e\\u0064\":\"http\"}")
+        let code = run_cli()
+        assert code == 2u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("duplicate validate field")
+    }
+
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("validate")
+        let big = std.bytes.Bytes.with_capacity(MAX_INPUT_BYTES + 64u64)
+        big.push_str("{\"kind\":\"schema\",\"schema_json\":\"{}\",\"instance_json\":\"")
+        for _i in 0u64..MAX_INPUT_BYTES {
+            big.push_byte(97u8)
+        }
+        big.push_str("\"}")
+        std.sys.Stdio.CaptureControl.feed(big.view_of())
+        let code = run_cli()
+        assert code == 2u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("\"exit_code\":2")
+        assert out.contains("limit")
+    }
+}
+
+test "cli session allows exact 1 MiB req.body inside larger NDJSON line and rejects >4 MiB line" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.push_arg("--session")
+        let init_json = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2026-07-28\"}}"
+        let pad_len = MAX_INPUT_BYTES - init_json.len()
+
+        let stream = std.bytes.Bytes.with_capacity(MAX_SESSION_LINE_BYTES + 1050000u64)
+        // Line 1: exact 1 MiB valid JSON body inside {"op":"http","req":...} (>1 MiB wrapper line)
+        stream.push_str("{\"op\":\"http\",\"req\":{\"method\":\"POST\",\"path\":\"/mcp\",\"headers\":[{\"name\":\"Host\",\"value\":\"127.0.0.1:8765\"},{\"name\":\"Content-Type\",\"value\":\"application/json\"},{\"name\":\"Accept\",\"value\":\"application/json, text/event-stream\"}],\"body\":\"")
+        // Escape quotes in init_json for JSON string literal
+        for i in 0u64..init_json.len() {
+            let b = init_json.byte(i)
+            if b == 34u8 {
+                stream.push_byte(92u8)
+            }
+            stream.push_byte(b)
+        }
+        for _p in 0u64..pad_len {
+            stream.push_byte(32u8)
+        }
+        stream.push_str("\"}}\n")
+
+        // Line 2: >4 MiB oversized session line
+        stream.push_str("{\"op\":\"http\",\"pad\":\"")
+        for _k in 0u64..MAX_SESSION_LINE_BYTES {
+            stream.push_byte(97u8)
+        }
+        stream.push_str("\"}\n")
+
+        // Line 3: session stays alive
+        stream.push_str("{\"op\":\"reset\"}\n")
+
+        std.sys.Stdio.CaptureControl.feed(stream.view_of())
+        let code = run_cli()
+        assert code == 0u8
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        let lines = out.split("\n")
+        assert lines.len() == 4u64
+        assert lines[0u64].contains("\"ok\":true")
+        assert lines[0u64].contains("\"exit_code\":0")
+        assert lines[0u64].contains("\"status\":200")
+        assert lines[0u64].contains("\"mcp-sess-1\"")
+
+        assert lines[1u64].contains("\"ok\":false")
+        assert lines[1u64].contains("\"exit_code\":2")
+        assert lines[1u64].contains("limit")
+
+        assert lines[2u64].contains("\"ok\":true")
+        assert lines[2u64].contains("\"reset\":true")
+    }
+}

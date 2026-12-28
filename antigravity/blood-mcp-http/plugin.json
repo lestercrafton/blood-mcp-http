@@ -1,0 +1,13 @@
+{
+  "name": "blood-mcp-http",
+  "displayName": "Blood MCP HTTP",
+  "version": "0.1.0",
+  "description": "Capability-separated MCP Streamable HTTP protocol engine, SSE/tasks server, and conformance harness.",
+  "license": "MIT OR Apache-2.0",
+  "repository": "https://github.com/lestercrafton/blood-mcp-http",
+  "suggestedPrompts": [
+    "Validate this MCP Streamable HTTP request or JSON Schema payload using the Blood protocol engine",
+    "Dispatch a Streamable HTTP session sequence with initialize, SSE replay, and task transitions",
+    "Run the built-in Blood MCP Streamable HTTP conformance suite across 2025-03-26 through 2026-07-28"
+  ]
+}

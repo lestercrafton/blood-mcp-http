@@ -1,0 +1,1819 @@
+namespace cli
+
+pub const MAX_INPUT_BYTES: u64 = 1048576u64
+pub const MAX_SESSION_LINE_BYTES: u64 = 4194304u64
+
+@derive(std.Json)
+priv struct CliErrorResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub error: str,
+}
+
+@derive(std.Json)
+priv struct ValidateResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub status: u16,
+    pub detail: str,
+}
+
+@derive(std.Json)
+priv struct DispatchBatchResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub responses: Vec<core.HttpResponse>,
+}
+
+@derive(std.Json)
+priv struct SessionHttpResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub response: core.HttpResponse,
+}
+
+@derive(std.Json)
+priv struct SessionSchemaValidResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub valid: bool,
+    pub detail: str,
+}
+
+@derive(std.Json)
+priv struct SessionSchemaInvalidResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub valid: bool,
+    pub path: str,
+    pub detail: str,
+}
+
+@derive(std.Json)
+priv struct SessionJsonRpcValidResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub valid: bool,
+    pub kind: str,
+}
+
+@derive(std.Json)
+priv struct SessionJsonRpcInvalidResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub valid: bool,
+    pub code: i64,
+    pub detail: str,
+}
+
+@derive(Copy, std.Json)
+priv struct SessionNotifyResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub queued: u64,
+}
+
+@derive(std.Json)
+priv struct SessionTaskResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub task: core.TaskRecord,
+}
+
+@derive(Copy, std.Json)
+priv struct SessionResetResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub reset: bool,
+}
+
+@derive(std.Json)
+priv struct SessionConformanceResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub summary: core.ConformanceSummary,
+}
+
+@derive(std.Json)
+priv struct SessionOpFailResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub error: str,
+}
+
+priv enum CliParseError {
+    BadInput { detail: str },
+}
+
+priv fn bad_json_detail(b: std.json.Bad, src: [u8]) -> CliParseError {
+    let msg = b.format_in(src)
+    CliParseError.BadInput { detail: msg }
+}
+
+priv fn write_json_line(line: str, mut out_buf: std.bytes.Bytes) -> bool needs { std.sys.Stdio } {
+    out_buf.clear()
+    out_buf.push_str(line)
+    out_buf.push_byte(10u8)
+    try {
+        std.sys.Stdio.write_out(out_buf.view_of())?
+        true
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("blood-mcp-http write error: $e")
+            false
+        }
+    }
+}
+
+priv fn write_session_http_response(resp: core.HttpResponse, mut out_buf: std.bytes.Bytes) -> bool needs { std.sys.Stdio } {
+    out_buf.clear()
+    out_buf.push_str("{\"ok\":true,\"exit_code\":0,\"response\":{\"status\":")
+    out_buf.push_u64(resp.status.to_u64())
+    out_buf.push_str(",\"headers\":[")
+    for i in 0u64..resp.headers.len() {
+        if i > 0u64 {
+            out_buf.push_byte(44u8)
+        }
+        out_buf.push_str("{\"name\":")
+        std.json.push_str(mut out_buf, resp.headers[i].name)
+        out_buf.push_str(",\"value\":")
+        std.json.push_str(mut out_buf, resp.headers[i].value)
+        out_buf.push_byte(125u8)
+    }
+    out_buf.push_str("],\"content_type\":")
+    std.json.push_str(mut out_buf, resp.content_type)
+    out_buf.push_str(",\"body\":")
+    std.json.push_str(mut out_buf, resp.body)
+    out_buf.push_str(",\"sse_events\":[")
+    for i in 0u64..resp.sse_events.len() {
+        if i > 0u64 {
+            out_buf.push_byte(44u8)
+        }
+        out_buf.push_str("{\"id\":")
+        std.json.push_str(mut out_buf, resp.sse_events[i].id)
+        out_buf.push_str(",\"event\":")
+        std.json.push_str(mut out_buf, resp.sse_events[i].event)
+        out_buf.push_str(",\"data\":")
+        std.json.push_str(mut out_buf, resp.sse_events[i].data)
+        out_buf.push_byte(125u8)
+    }
+    out_buf.push_str("],\"session_id\":")
+    match resp.session_id {
+        .Some(sid) => std.json.push_str(mut out_buf, sid),
+        .None => out_buf.push_str("null"),
+    }
+    out_buf.push_str(",\"protocol_version\":")
+    match resp.protocol_version {
+        .Some(pv) => std.json.push_str(mut out_buf, pv),
+        .None => out_buf.push_str("null"),
+    }
+    out_buf.push_str("}}\n")
+    try {
+        std.sys.Stdio.write_out(out_buf.view_of())?
+        true
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("blood-mcp-http write error: $e")
+            false
+        }
+    }
+}
+
+priv fn emit_cli_error(msg: str, mut out_buf: std.bytes.Bytes) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-mcp-http error: ${msg}")
+    let payload = std.json.encode(CliErrorResponse {
+        ok: false,
+        exit_code: 2u8,
+        error: msg.clone(),
+    })
+    let _ = write_json_line(payload, mut out_buf)
+    2u8
+}
+
+priv fn emit_session_cli_error(msg: str, mut out_buf: std.bytes.Bytes) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-mcp-http session error: ${msg}")
+    let payload = std.json.encode(CliErrorResponse {
+        ok: false,
+        exit_code: 2u8,
+        error: msg.clone(),
+    })
+    write_json_line(payload, mut out_buf)
+}
+
+priv enum ReadInputOutcome {
+    Ready { bytes: std.bytes.Bytes },
+    Failed { detail: str },
+}
+
+priv fn read_all_stdin_bounded() -> ReadInputOutcome needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.with_capacity(8192u64)
+    loop {
+        if buf.len() > MAX_INPUT_BYTES {
+            return ReadInputOutcome.Failed {
+                detail: "input exceeds ${MAX_INPUT_BYTES} byte limit",
+            }
+        }
+        let read_res = try {
+            std.sys.Stdio.read_in(mut buf)?
+        } catch {
+            e => {
+                return ReadInputOutcome.Failed {
+                    detail: "stdin read failed: $e",
+                }
+            }
+        }
+        if buf.len() > MAX_INPUT_BYTES {
+            return ReadInputOutcome.Failed {
+                detail: "input exceeds ${MAX_INPUT_BYTES} byte limit",
+            }
+        }
+        if read_res == 0u64 {
+            break
+        }
+    }
+    ReadInputOutcome.Ready { bytes: move buf }
+}
+
+priv fn parse_single_doc_root(raw: [u8]) -> std.json.Cursor fails { CliParseError } {
+    if raw.len > MAX_INPUT_BYTES {
+        fail CliParseError.BadInput {
+            detail: "input size ${raw.len} exceeds ${MAX_INPUT_BYTES} byte limit",
+        }
+    }
+    if raw.len == 0u64 {
+        fail CliParseError.BadInput { detail: "empty JSON input" }
+    }
+    let probe = std.json.Cursor.new(raw)
+    let has_doc = match try {
+        probe.next_doc()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, raw)
+        }
+    } {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !has_doc {
+        fail CliParseError.BadInput { detail: "empty JSON document" }
+    }
+    if !probe.at_end() {
+        fail CliParseError.BadInput {
+            detail: "trailing tokens after JSON document at byte ${probe.offset()}",
+        }
+    }
+    std.json.Cursor.new(raw)
+}
+
+priv fn expect_str_cursor(c: std.json.Cursor, src: [u8], field_name: str) -> str fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k != .Str {
+        fail CliParseError.BadInput { detail: "field '${field_name}' must be a string" }
+    }
+    try {
+        c.as_str()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+}
+
+priv fn expect_opt_str_cursor(c: std.json.Cursor, src: [u8], field_name: str) -> Option<str> fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k == .Null {
+        try {
+            c.as_null()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, src)
+            }
+        }
+        return .None
+    }
+    if k != .Str {
+        fail CliParseError.BadInput { detail: "field '${field_name}' must be a string or null" }
+    }
+    let s = try {
+        c.as_str()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    .Some(move s)
+}
+
+priv fn expect_u64_cursor(c: std.json.Cursor, src: [u8], field_name: str) -> u64 fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k != .Number {
+        fail CliParseError.BadInput { detail: "field '${field_name}' must be an unsigned integer" }
+    }
+    try {
+        c.as_u64()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+}
+
+priv fn expect_bool_cursor(c: std.json.Cursor, src: [u8], field_name: str) -> bool fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k != .Bool {
+        fail CliParseError.BadInput { detail: "field '${field_name}' must be a boolean" }
+    }
+    try {
+        c.as_bool()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+}
+
+priv fn parse_str_array_cursor(c: std.json.Cursor, src: [u8], field_name: str) -> Vec<str> fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k != .Array {
+        fail CliParseError.BadInput { detail: "field '${field_name}' must be an array of strings" }
+    }
+    let out: Vec<str> = Vec.new()
+    let arr = c
+    loop {
+        let elem_opt = try {
+            arr.next_elem()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, src)
+            }
+        }
+        match elem_opt {
+            .Some(elem) => {
+                let s = expect_str_cursor(elem, src, field_name)?
+                out.push(move s)
+            },
+            .None => break,
+        }
+    }
+    out
+}
+
+priv fn parse_http_header_cursor(c: std.json.Cursor, src: [u8]) -> core.HttpHeader fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k != .Object {
+        fail CliParseError.BadInput { detail: "HttpHeader must be an object" }
+    }
+    let seen: u64 = 0u64
+    let name_val: str = ""
+    let value_val: str = ""
+    let obj = c
+    loop {
+        let f_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, src)
+            }
+        }
+        match f_opt {
+            .Some(f) => {
+                if f.key_eq("name") {
+                    if (seen & 1u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate HttpHeader field: name" }
+                    }
+                    seen = seen | 1u64
+                    name_val = expect_str_cursor(f.value, src, "name")?
+                } else if f.key_eq("value") {
+                    if (seen & 2u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate HttpHeader field: value" }
+                    }
+                    seen = seen | 2u64
+                    value_val = expect_str_cursor(f.value, src, "value")?
+                } else {
+                    let ks = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail bad_json_detail(b, src)
+                        }
+                    }
+                    fail CliParseError.BadInput { detail: "unknown HttpHeader field: ${ks}" }
+                }
+            },
+            .None => break,
+        }
+    }
+    if (seen & 1u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpHeader field: name" }
+    }
+    if (seen & 2u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpHeader field: value" }
+    }
+    core.HttpHeader {
+        name: name_val,
+        value: value_val,
+    }
+}
+
+priv fn parse_headers_array_cursor(c: std.json.Cursor, src: [u8]) -> Vec<core.HttpHeader> fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k != .Array {
+        fail CliParseError.BadInput { detail: "HttpRequest field 'headers' must be an array" }
+    }
+    let out: Vec<core.HttpHeader> = Vec.new()
+    let arr = c
+    loop {
+        let elem_opt = try {
+            arr.next_elem()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, src)
+            }
+        }
+        match elem_opt {
+            .Some(elem) => {
+                let h = parse_http_header_cursor(elem, src)?
+                out.push(move h)
+            },
+            .None => break,
+        }
+    }
+    out
+}
+
+priv fn parse_http_request_cursor(c: std.json.Cursor, src: [u8]) -> core.HttpRequest fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k != .Object {
+        fail CliParseError.BadInput { detail: "HttpRequest must be an object" }
+    }
+    let seen: u64 = 0u64
+    let method_val: str = ""
+    let path_val: str = ""
+    let headers_val: Vec<core.HttpHeader> = Vec.new()
+    let body_val: str = ""
+    let now_ms_val: u64 = 0u64
+    let loopback_val: bool = true
+
+    let obj = c
+    loop {
+        let f_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, src)
+            }
+        }
+        match f_opt {
+            .Some(f) => {
+                if f.key_eq("method") {
+                    if (seen & 1u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate HttpRequest field: method" }
+                    }
+                    seen = seen | 1u64
+                    method_val = expect_str_cursor(f.value, src, "method")?
+                } else if f.key_eq("path") {
+                    if (seen & 2u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate HttpRequest field: path" }
+                    }
+                    seen = seen | 2u64
+                    path_val = expect_str_cursor(f.value, src, "path")?
+                } else if f.key_eq("headers") {
+                    if (seen & 4u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate HttpRequest field: headers" }
+                    }
+                    seen = seen | 4u64
+                    headers_val = parse_headers_array_cursor(f.value, src)?
+                } else if f.key_eq("body") {
+                    if (seen & 8u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate HttpRequest field: body" }
+                    }
+                    seen = seen | 8u64
+                    body_val = expect_str_cursor(f.value, src, "body")?
+                } else if f.key_eq("now_ms") {
+                    if (seen & 16u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate HttpRequest field: now_ms" }
+                    }
+                    seen = seen | 16u64
+                    now_ms_val = expect_u64_cursor(f.value, src, "now_ms")?
+                } else if f.key_eq("remote_is_loopback") {
+                    if (seen & 32u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate HttpRequest field: remote_is_loopback" }
+                    }
+                    seen = seen | 32u64
+                    loopback_val = expect_bool_cursor(f.value, src, "remote_is_loopback")?
+                } else {
+                    let ks = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail bad_json_detail(b, src)
+                        }
+                    }
+                    fail CliParseError.BadInput { detail: "unknown HttpRequest field: ${ks}" }
+                }
+            },
+            .None => break,
+        }
+    }
+    if (seen & 1u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpRequest field: method" }
+    }
+    if (seen & 2u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpRequest field: path" }
+    }
+    if (seen & 4u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpRequest field: headers" }
+    }
+    if (seen & 8u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpRequest field: body" }
+    }
+    core.HttpRequest {
+        method: method_val,
+        path: path_val,
+        headers: move headers_val,
+        body: body_val,
+        now_ms: now_ms_val,
+        remote_is_loopback: loopback_val,
+    }
+}
+
+priv fn parse_engine_config_cursor(c: std.json.Cursor, src: [u8]) -> core.EngineConfig fails { CliParseError } {
+    let k = try {
+        c.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, src)
+        }
+    }
+    if k == .Null {
+        try {
+            c.as_null()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, src)
+            }
+        }
+        return core.default_engine_config()
+    }
+    if k != .Object {
+        fail CliParseError.BadInput { detail: "EngineConfig must be an object or null" }
+    }
+    let cfg = core.default_engine_config()
+    let seen: u64 = 0u64
+    let obj = c
+    loop {
+        let f_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, src)
+            }
+        }
+        match f_opt {
+            .Some(f) => {
+                if f.key_eq("allowed_origins") {
+                    if (seen & 1u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate EngineConfig field: allowed_origins" }
+                    }
+                    seen = seen | 1u64
+                    cfg.allowed_origins = parse_str_array_cursor(f.value, src, "allowed_origins")?
+                } else if f.key_eq("allowed_hosts") {
+                    if (seen & 2u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate EngineConfig field: allowed_hosts" }
+                    }
+                    seen = seen | 2u64
+                    cfg.allowed_hosts = parse_str_array_cursor(f.value, src, "allowed_hosts")?
+                } else if f.key_eq("allow_delete_session") {
+                    if (seen & 4u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate EngineConfig field: allow_delete_session" }
+                    }
+                    seen = seen | 4u64
+                    cfg.allow_delete_session = expect_bool_cursor(f.value, src, "allow_delete_session")?
+                } else if f.key_eq("max_payload_bytes") {
+                    if (seen & 8u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate EngineConfig field: max_payload_bytes" }
+                    }
+                    seen = seen | 8u64
+                    cfg.max_payload_bytes = expect_u64_cursor(f.value, src, "max_payload_bytes")?
+                } else if f.key_eq("rate_limit_max") {
+                    if (seen & 16u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate EngineConfig field: rate_limit_max" }
+                    }
+                    seen = seen | 16u64
+                    cfg.rate_limit_max = expect_u64_cursor(f.value, src, "rate_limit_max")?
+                } else if f.key_eq("rate_limit_window_ms") {
+                    if (seen & 32u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate EngineConfig field: rate_limit_window_ms" }
+                    }
+                    seen = seen | 32u64
+                    cfg.rate_limit_window_ms = expect_u64_cursor(f.value, src, "rate_limit_window_ms")?
+                } else {
+                    let ks = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail bad_json_detail(b, src)
+                        }
+                    }
+                    fail CliParseError.BadInput { detail: "unknown EngineConfig field: ${ks}" }
+                }
+            },
+            .None => break,
+        }
+    }
+    cfg
+}
+
+priv enum ValidateInput {
+    Http { req: core.HttpRequest },
+    JsonRpc { protocol_version: str, payload_json: str },
+    Schema { schema_json: str, instance_json: str },
+}
+
+priv fn parse_validate_input(raw: [u8]) -> ValidateInput fails { CliParseError } {
+    let root = parse_single_doc_root(raw)?
+    let k = try {
+        root.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, raw)
+        }
+    }
+    if k != .Object {
+        fail CliParseError.BadInput { detail: "validate input must be a JSON object" }
+    }
+    let seen: u64 = 0u64
+    let kind_val: str = ""
+    let req_opt: Option<core.HttpRequest> = .None
+    let pv_val: str = ""
+    let payload_val: str = ""
+    let schema_val: str = ""
+    let inst_val: str = ""
+
+    let obj = root
+    loop {
+        let f_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, raw)
+            }
+        }
+        match f_opt {
+            .Some(f) => {
+                if f.key_eq("kind") {
+                    if (seen & 1u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate validate field: kind" }
+                    }
+                    seen = seen | 1u64
+                    kind_val = expect_str_cursor(f.value, raw, "kind")?
+                } else if f.key_eq("req") {
+                    if (seen & 2u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate validate field: req" }
+                    }
+                    seen = seen | 2u64
+                    req_opt = .Some(parse_http_request_cursor(f.value, raw)?)
+                } else if f.key_eq("protocol_version") {
+                    if (seen & 4u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate validate field: protocol_version" }
+                    }
+                    seen = seen | 4u64
+                    pv_val = expect_str_cursor(f.value, raw, "protocol_version")?
+                } else if f.key_eq("payload_json") {
+                    if (seen & 8u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate validate field: payload_json" }
+                    }
+                    seen = seen | 8u64
+                    payload_val = expect_str_cursor(f.value, raw, "payload_json")?
+                } else if f.key_eq("schema_json") {
+                    if (seen & 16u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate validate field: schema_json" }
+                    }
+                    seen = seen | 16u64
+                    schema_val = expect_str_cursor(f.value, raw, "schema_json")?
+                } else if f.key_eq("instance_json") {
+                    if (seen & 32u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate validate field: instance_json" }
+                    }
+                    seen = seen | 32u64
+                    inst_val = expect_str_cursor(f.value, raw, "instance_json")?
+                } else {
+                    let ks = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail bad_json_detail(b, raw)
+                        }
+                    }
+                    fail CliParseError.BadInput { detail: "unknown validate field: ${ks}" }
+                }
+            },
+            .None => break,
+        }
+    }
+    if (seen & 1u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing required validate field: kind" }
+    }
+    if kind_val == "http" {
+        if (seen & (4u64 | 8u64 | 16u64 | 32u64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for validate kind=http" }
+        }
+        match req_opt {
+            .Some(req) => ValidateInput.Http { req: move req },
+            .None => {
+                fail CliParseError.BadInput { detail: "missing required field for kind=http: req" }
+            },
+        }
+    } else if kind_val == "jsonrpc" {
+        if (seen & (2u64 | 16u64 | 32u64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for validate kind=jsonrpc" }
+        }
+        if (seen & 4u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for kind=jsonrpc: protocol_version" }
+        }
+        if (seen & 8u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for kind=jsonrpc: payload_json" }
+        }
+        ValidateInput.JsonRpc { protocol_version: pv_val, payload_json: payload_val }
+    } else if kind_val == "schema" {
+        if (seen & (2u64 | 4u64 | 8u64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for validate kind=schema" }
+        }
+        if (seen & 16u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for kind=schema: schema_json" }
+        }
+        if (seen & 32u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for kind=schema: instance_json" }
+        }
+        ValidateInput.Schema { schema_json: schema_val, instance_json: inst_val }
+    } else {
+        fail CliParseError.BadInput { detail: "unknown validate kind: ${kind_val}" }
+    }
+}
+
+priv enum DispatchInput {
+    Single { req: core.HttpRequest },
+    Batch { config: core.EngineConfig, requests: Vec<core.HttpRequest> },
+}
+
+priv fn parse_dispatch_input(raw: [u8]) -> DispatchInput fails { CliParseError } {
+    let root = parse_single_doc_root(raw)?
+    let k = try {
+        root.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, raw)
+        }
+    }
+    if k != .Object {
+        fail CliParseError.BadInput { detail: "dispatch input must be a JSON object" }
+    }
+    // Bitmask: bits 0..5 = HttpRequest fields, bits 6..7 = Batch fields
+    let seen: u64 = 0u64
+    let method_val: str = ""
+    let path_val: str = ""
+    let headers_val: Vec<core.HttpHeader> = Vec.new()
+    let body_val: str = ""
+    let now_ms_val: u64 = 0u64
+    let loopback_val: bool = true
+
+    let cfg_val = core.default_engine_config()
+    let reqs_val: Vec<core.HttpRequest> = Vec.new()
+
+    let obj = root
+    loop {
+        let f_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, raw)
+            }
+        }
+        match f_opt {
+            .Some(f) => {
+                if f.key_eq("method") {
+                    if (seen & 1u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate dispatch field: method" }
+                    }
+                    seen = seen | 1u64
+                    method_val = expect_str_cursor(f.value, raw, "method")?
+                } else if f.key_eq("path") {
+                    if (seen & 2u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate dispatch field: path" }
+                    }
+                    seen = seen | 2u64
+                    path_val = expect_str_cursor(f.value, raw, "path")?
+                } else if f.key_eq("headers") {
+                    if (seen & 4u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate dispatch field: headers" }
+                    }
+                    seen = seen | 4u64
+                    headers_val = parse_headers_array_cursor(f.value, raw)?
+                } else if f.key_eq("body") {
+                    if (seen & 8u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate dispatch field: body" }
+                    }
+                    seen = seen | 8u64
+                    body_val = expect_str_cursor(f.value, raw, "body")?
+                } else if f.key_eq("now_ms") {
+                    if (seen & 16u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate dispatch field: now_ms" }
+                    }
+                    seen = seen | 16u64
+                    now_ms_val = expect_u64_cursor(f.value, raw, "now_ms")?
+                } else if f.key_eq("remote_is_loopback") {
+                    if (seen & 32u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate dispatch field: remote_is_loopback" }
+                    }
+                    seen = seen | 32u64
+                    loopback_val = expect_bool_cursor(f.value, raw, "remote_is_loopback")?
+                } else if f.key_eq("config") {
+                    if (seen & 64u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate dispatch field: config" }
+                    }
+                    seen = seen | 64u64
+                    cfg_val = parse_engine_config_cursor(f.value, raw)?
+                } else if f.key_eq("requests") {
+                    if (seen & 128u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate dispatch field: requests" }
+                    }
+                    seen = seen | 128u64
+                    let rk = try {
+                        f.value.kind()?
+                    } catch {
+                        b => {
+                            fail bad_json_detail(b, raw)
+                        }
+                    }
+                    if rk != .Array {
+                        fail CliParseError.BadInput { detail: "dispatch field 'requests' must be an array" }
+                    }
+                    let arr = f.value
+                    loop {
+                        let elem_opt = try {
+                            arr.next_elem()?
+                        } catch {
+                            b => {
+                                fail bad_json_detail(b, raw)
+                            }
+                        }
+                        match elem_opt {
+                            .Some(elem) => {
+                                let r = parse_http_request_cursor(elem, raw)?
+                                reqs_val.push(move r)
+                            },
+                            .None => break,
+                        }
+                    }
+                } else {
+                    let ks = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail bad_json_detail(b, raw)
+                        }
+                    }
+                    fail CliParseError.BadInput { detail: "unknown dispatch field: ${ks}" }
+                }
+            },
+            .None => break,
+        }
+    }
+
+    let has_single_fields = (seen & 63u64) != 0u64
+    let has_batch_fields = (seen & (64u64 | 128u64)) != 0u64
+    if has_single_fields && has_batch_fields {
+        fail CliParseError.BadInput { detail: "dispatch input cannot mix HttpRequest fields with batch fields" }
+    }
+    if has_batch_fields {
+        if (seen & 128u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required dispatch batch field: requests" }
+        }
+        return DispatchInput.Batch {
+            config: move cfg_val,
+            requests: move reqs_val,
+        }
+    }
+    if (seen & 1u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpRequest field: method" }
+    }
+    if (seen & 2u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpRequest field: path" }
+    }
+    if (seen & 4u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpRequest field: headers" }
+    }
+    if (seen & 8u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing HttpRequest field: body" }
+    }
+    DispatchInput.Single {
+        req: core.HttpRequest {
+            method: method_val,
+            path: path_val,
+            headers: move headers_val,
+            body: body_val,
+            now_ms: now_ms_val,
+            remote_is_loopback: loopback_val,
+        },
+    }
+}
+
+priv enum SessionCommand {
+    Http { req: core.HttpRequest },
+    ValidateSchema { schema_json: str, instance_json: str },
+    ValidateJsonRpc { protocol_version: str, payload_json: str },
+    Notify { session_id: str, method: str, params_json: str, resource_uri: Option<str> },
+    AdvanceTask { session_id: str, task_id: str, status: str, detail: Option<str> },
+    Reset,
+    Conformance,
+}
+
+priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError } {
+    if raw.len > MAX_SESSION_LINE_BYTES {
+        fail CliParseError.BadInput {
+            detail: "input size ${raw.len} exceeds ${MAX_SESSION_LINE_BYTES} byte limit",
+        }
+    }
+    if raw.len == 0u64 {
+        fail CliParseError.BadInput { detail: "empty JSON input" }
+    }
+    let root = std.json.Cursor.new(raw)
+    let k = try {
+        root.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, raw)
+        }
+    }
+    if k != .Object {
+        fail CliParseError.BadInput { detail: "session command must be a JSON object" }
+    }
+    // Bitmask:
+    // 1: op
+    // 2: req
+    // 4: schema_json
+    // 8: instance_json
+    // 16: protocol_version
+    // 32: payload_json
+    // 64: session_id
+    // 128: method
+    // 256: params_json
+    // 512: resource_uri
+    // 1024: task_id
+    // 2048: status
+    // 4096: detail
+    let seen: u64 = 0u64
+    let op_val: str = ""
+    let req_opt: Option<core.HttpRequest> = .None
+    let schema_val: str = ""
+    let inst_val: str = ""
+    let pv_val: str = ""
+    let payload_val: str = ""
+    let sid_val: str = ""
+    let method_val: str = ""
+    let params_val: str = ""
+    let res_uri_opt: Option<str> = .None
+    let task_id_val: str = ""
+    let status_val: str = ""
+    let detail_opt: Option<str> = .None
+
+    let obj = root
+    loop {
+        let f_opt = try {
+            obj.next_field()?
+        } catch {
+            b => {
+                fail bad_json_detail(b, raw)
+            }
+        }
+        match f_opt {
+            .Some(f) => {
+                if f.key_eq("op") {
+                    if (seen & 1u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: op" }
+                    }
+                    seen = seen | 1u64
+                    op_val = expect_str_cursor(f.value, raw, "op")?
+                } else if f.key_eq("req") {
+                    if (seen & 2u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: req" }
+                    }
+                    seen = seen | 2u64
+                    req_opt = .Some(parse_http_request_cursor(f.value, raw)?)
+                } else if f.key_eq("schema_json") {
+                    if (seen & 4u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: schema_json" }
+                    }
+                    seen = seen | 4u64
+                    schema_val = expect_str_cursor(f.value, raw, "schema_json")?
+                } else if f.key_eq("instance_json") {
+                    if (seen & 8u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: instance_json" }
+                    }
+                    seen = seen | 8u64
+                    inst_val = expect_str_cursor(f.value, raw, "instance_json")?
+                } else if f.key_eq("protocol_version") {
+                    if (seen & 16u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: protocol_version" }
+                    }
+                    seen = seen | 16u64
+                    pv_val = expect_str_cursor(f.value, raw, "protocol_version")?
+                } else if f.key_eq("payload_json") {
+                    if (seen & 32u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: payload_json" }
+                    }
+                    seen = seen | 32u64
+                    payload_val = expect_str_cursor(f.value, raw, "payload_json")?
+                } else if f.key_eq("session_id") {
+                    if (seen & 64u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: session_id" }
+                    }
+                    seen = seen | 64u64
+                    sid_val = expect_str_cursor(f.value, raw, "session_id")?
+                } else if f.key_eq("method") {
+                    if (seen & 128u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: method" }
+                    }
+                    seen = seen | 128u64
+                    method_val = expect_str_cursor(f.value, raw, "method")?
+                } else if f.key_eq("params_json") {
+                    if (seen & 256u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: params_json" }
+                    }
+                    seen = seen | 256u64
+                    params_val = expect_str_cursor(f.value, raw, "params_json")?
+                } else if f.key_eq("resource_uri") {
+                    if (seen & 512u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: resource_uri" }
+                    }
+                    seen = seen | 512u64
+                    res_uri_opt = expect_opt_str_cursor(f.value, raw, "resource_uri")?
+                } else if f.key_eq("task_id") {
+                    if (seen & 1024u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: task_id" }
+                    }
+                    seen = seen | 1024u64
+                    task_id_val = expect_str_cursor(f.value, raw, "task_id")?
+                } else if f.key_eq("status") {
+                    if (seen & 2048u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: status" }
+                    }
+                    seen = seen | 2048u64
+                    status_val = expect_str_cursor(f.value, raw, "status")?
+                } else if f.key_eq("detail") {
+                    if (seen & 4096u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: detail" }
+                    }
+                    seen = seen | 4096u64
+                    detail_opt = expect_opt_str_cursor(f.value, raw, "detail")?
+                } else {
+                    let ks = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail bad_json_detail(b, raw)
+                        }
+                    }
+                    fail CliParseError.BadInput { detail: "unknown SessionCommand field: ${ks}" }
+                }
+            },
+            .None => break,
+        }
+    }
+    if !obj.at_end() {
+        fail CliParseError.BadInput {
+            detail: "trailing tokens after JSON document at byte ${obj.offset()}",
+        }
+    }
+
+    if (seen & 1u64) == 0u64 {
+        fail CliParseError.BadInput { detail: "missing required SessionCommand field: op" }
+    }
+    let extra = seen & (1u64 ^ 0xFFFFFFFFFFFFFFFFu64)
+    if op_val == "http" {
+        if (extra & (2u64 ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=http" }
+        }
+        match req_opt {
+            .Some(req) => SessionCommand.Http { req: move req },
+            .None => {
+                fail CliParseError.BadInput { detail: "missing required field for op=http: req" }
+            },
+        }
+    } else if op_val == "validate_schema" {
+        if (extra & ((4u64 | 8u64) ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=validate_schema" }
+        }
+        if (seen & 4u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=validate_schema: schema_json" }
+        }
+        if (seen & 8u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=validate_schema: instance_json" }
+        }
+        SessionCommand.ValidateSchema { schema_json: schema_val, instance_json: inst_val }
+    } else if op_val == "validate_jsonrpc" {
+        if (extra & ((16u64 | 32u64) ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=validate_jsonrpc" }
+        }
+        if (seen & 16u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=validate_jsonrpc: protocol_version" }
+        }
+        if (seen & 32u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=validate_jsonrpc: payload_json" }
+        }
+        SessionCommand.ValidateJsonRpc { protocol_version: pv_val, payload_json: payload_val }
+    } else if op_val == "notify" {
+        let allowed = 64u64 | 128u64 | 256u64 | 512u64
+        if (extra & (allowed ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=notify" }
+        }
+        if (seen & 64u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=notify: session_id" }
+        }
+        if (seen & 128u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=notify: method" }
+        }
+        if (seen & 256u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=notify: params_json" }
+        }
+        SessionCommand.Notify {
+            session_id: sid_val,
+            method: method_val,
+            params_json: params_val,
+            resource_uri: move res_uri_opt,
+        }
+    } else if op_val == "advance_task" {
+        let allowed = 64u64 | 1024u64 | 2048u64 | 4096u64
+        if (extra & (allowed ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=advance_task" }
+        }
+        if (seen & 64u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=advance_task: session_id" }
+        }
+        if (seen & 1024u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=advance_task: task_id" }
+        }
+        if (seen & 2048u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=advance_task: status" }
+        }
+        SessionCommand.AdvanceTask {
+            session_id: sid_val,
+            task_id: task_id_val,
+            status: status_val,
+            detail: move detail_opt,
+        }
+    } else if op_val == "reset" {
+        if extra != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=reset" }
+        }
+        SessionCommand.Reset
+    } else if op_val == "conformance" {
+        if extra != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=conformance" }
+        }
+        SessionCommand.Conformance
+    } else {
+        fail CliParseError.BadInput { detail: "unknown SessionCommand op: ${op_val}" }
+    }
+}
+
+priv fn json_obj_has_error_field(c: std.json.Cursor) -> bool {
+    let k = try {
+        c.kind()?
+    } catch {
+        std.json.Bad { .. } => {
+            return false
+        }
+    }
+    if k != .Object {
+        return false
+    }
+    let obj = c
+    loop {
+        let f_opt = try {
+            obj.next_field()?
+        } catch {
+            std.json.Bad { .. } => {
+                return false
+            }
+        }
+        match f_opt {
+            .Some(f) => {
+                if f.key_eq("error") {
+                    return true
+                }
+                let fv = f.value
+                try {
+                    fv.skip_value()?
+                } catch {
+                    std.json.Bad { .. } => {
+                        return false
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    false
+}
+
+priv fn response_has_error(resp: core.HttpResponse) -> bool {
+    if resp.status >= 400u16 {
+        return true
+    }
+    if resp.content_type != "application/json" || resp.body.len() == 0u64 {
+        return false
+    }
+    let b = std.bytes.of_str(resp.body)
+    let v = b.view_of()
+    let cur = std.json.Cursor.new(v)
+    let rk = try {
+        cur.kind()?
+    } catch {
+        std.json.Bad { .. } => {
+            return false
+        }
+    }
+    if rk == .Object {
+        return json_obj_has_error_field(cur)
+    }
+    if rk == .Array {
+        let arr = cur
+        loop {
+            let elem_opt = try {
+                arr.next_elem()?
+            } catch {
+                std.json.Bad { .. } => {
+                    return false
+                }
+            }
+            match elem_opt {
+                .Some(elem) => {
+                    if json_obj_has_error_field(elem) {
+                        return true
+                    }
+                },
+                .None => break,
+            }
+        }
+    }
+    false
+}
+
+priv fn run_validate_bytes(raw: [u8], mut out_buf: std.bytes.Bytes) -> u8 needs { std.sys.Stdio } {
+    let inp = try {
+        parse_validate_input(raw)?
+    } catch {
+        CliParseError.BadInput { detail } => {
+            return emit_cli_error(detail, mut out_buf)
+        }
+    }
+    match inp {
+        .Http { req } => {
+            let res: Result<(), (u16, str)> = try {
+                core.validate_http_security(req, core.default_engine_config())?
+                .Ok(())
+            } catch {
+                core.ProtocolError.HttpSecurityError { status, detail, .. } => .Err((status, detail))
+                core.ProtocolError.PayloadTooLarge { size, limit } => {
+                    .Err((413u16, "payload size ${size} exceeds limit ${limit}"))
+                }
+                core.ProtocolError.InvalidJson { detail, .. }
+                | core.ProtocolError.SchemaViolation { detail, .. }
+                | core.ProtocolError.SessionError { detail, .. }
+                | core.ProtocolError.Overflow { detail } => .Err((400u16, detail))
+                core.ProtocolError.TaskTransitionError { .. }
+                | core.ProtocolError.RateLimitExceeded { .. } => .Err((400u16, "http validation failed"))
+            }
+            match res {
+                .Ok(_) => {
+                    let out = std.json.encode(ValidateResponse {
+                        ok: true,
+                        exit_code: 0u8,
+                        status: 200u16,
+                        detail: "ok",
+                    })
+                    if write_json_line(out, mut out_buf) { 0u8 } else { 2u8 }
+                },
+                .Err((st, msg)) => {
+                    let out = std.json.encode(ValidateResponse {
+                        ok: false,
+                        exit_code: 1u8,
+                        status: st,
+                        detail: msg,
+                    })
+                    if write_json_line(out, mut out_buf) { 1u8 } else { 2u8 }
+                },
+            }
+        },
+        .JsonRpc { protocol_version, payload_json } => {
+            let pbytes = std.bytes.of_str(payload_json)
+            let res: Result<core.JsonRpcCheckResult, (u16, str)> = try {
+                .Ok(core.validate_jsonrpc_for_cli(pbytes.view_of(), protocol_version)?)
+            } catch {
+                e => .Err((core.JsonRpcErr.http_status(e), core.JsonRpcErr.message(e)))
+            }
+            match res {
+                .Ok(info) => {
+                    let out = std.json.encode(ValidateResponse {
+                        ok: true,
+                        exit_code: 0u8,
+                        status: 200u16,
+                        detail: "ok (${info.kind})",
+                    })
+                    if write_json_line(out, mut out_buf) { 0u8 } else { 2u8 }
+                },
+                .Err((st, msg)) => {
+                    let out = std.json.encode(ValidateResponse {
+                        ok: false,
+                        exit_code: 1u8,
+                        status: st,
+                        detail: msg,
+                    })
+                    if write_json_line(out, mut out_buf) { 1u8 } else { 2u8 }
+                },
+            }
+        },
+        .Schema { schema_json, instance_json } => {
+            let res: Result<(), str> = try {
+                core.validate_schema_str(schema_json, instance_json)?
+                .Ok(())
+            } catch {
+                e => .Err(core.ProtocolError.message(e))
+            }
+            match res {
+                .Ok(_) => {
+                    let out = std.json.encode(ValidateResponse {
+                        ok: true,
+                        exit_code: 0u8,
+                        status: 200u16,
+                        detail: "ok",
+                    })
+                    if write_json_line(out, mut out_buf) { 0u8 } else { 2u8 }
+                },
+                .Err(msg) => {
+                    let out = std.json.encode(ValidateResponse {
+                        ok: false,
+                        exit_code: 1u8,
+                        status: 400u16,
+                        detail: msg,
+                    })
+                    if write_json_line(out, mut out_buf) { 1u8 } else { 2u8 }
+                },
+            }
+        },
+    }
+}
+
+priv fn run_dispatch_bytes(raw: [u8], mut out_buf: std.bytes.Bytes) -> u8 needs { std.sys.Stdio } {
+    let inp = try {
+        parse_dispatch_input(raw)?
+    } catch {
+        CliParseError.BadInput { detail } => {
+            return emit_cli_error(detail, mut out_buf)
+        }
+    }
+    match inp {
+        .Single { req } => {
+            let eng = core.McpHttpEngine.new(core.default_engine_config())
+            let resp = eng.handle_http(req)
+            let code: u8 = if response_has_error(resp) { 1u8 } else { 0u8 }
+            let out = std.json.encode(resp)
+            if write_json_line(out, mut out_buf) { code } else { 2u8 }
+        },
+        .Batch { config, requests } => {
+            let eng = core.McpHttpEngine.new(config)
+            let resps: Vec<core.HttpResponse> = Vec.with_capacity(requests.len())
+            let any_err: bool = false
+            for i in 0u64..requests.len() {
+                let r = eng.handle_http(requests[i])
+                if response_has_error(r) {
+                    any_err = true
+                }
+                resps.push(move r)
+            }
+            let code: u8 = if any_err { 1u8 } else { 0u8 }
+            let out = std.json.encode(DispatchBatchResponse {
+                ok: !any_err,
+                exit_code: code,
+                responses: move resps,
+            })
+            if write_json_line(out, mut out_buf) { code } else { 2u8 }
+        },
+    }
+}
+
+priv fn is_all_json_whitespace(raw: [u8]) -> bool {
+    for i in 0u64..raw.len {
+        let b = raw[i]
+        if b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn validate_conformance_input(raw: [u8]) fails { CliParseError } {
+    if raw.len > MAX_INPUT_BYTES {
+        fail CliParseError.BadInput {
+            detail: "input size ${raw.len} exceeds ${MAX_INPUT_BYTES} byte limit",
+        }
+    }
+    if is_all_json_whitespace(raw) {
+        return
+    }
+    let root = parse_single_doc_root(raw)?
+    let k = try {
+        root.kind()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, raw)
+        }
+    }
+    if k != .Object {
+        fail CliParseError.BadInput { detail: "conformance input must be empty or {}" }
+    }
+    let obj = root
+    let f_opt = try {
+        obj.next_field()?
+    } catch {
+        b => {
+            fail bad_json_detail(b, raw)
+        }
+    }
+    match f_opt {
+        .Some(f) => {
+            let ks = try {
+                f.key_str()?
+            } catch {
+                b => {
+                    fail bad_json_detail(b, raw)
+                }
+            }
+            fail CliParseError.BadInput { detail: "unknown conformance field: ${ks}" }
+        },
+        .None => {},
+    }
+}
+
+priv fn run_conformance_bytes(raw: [u8], mut out_buf: std.bytes.Bytes) -> u8 needs { std.sys.Stdio } {
+    let valid_res: Option<str> = try {
+        validate_conformance_input(raw)?
+        .None
+    } catch {
+        CliParseError.BadInput { detail } => .Some(detail)
+    }
+    match valid_res {
+        .Some(msg) => {
+            return emit_cli_error(msg, mut out_buf)
+        },
+        .None => {},
+    }
+    let summary = core.McpHttpEngine.run_self_conformance(0u64)
+    let code: u8 = if summary.passed { 0u8 } else { 1u8 }
+    let out = std.json.encode(summary)
+    if write_json_line(out, mut out_buf) { code } else { 2u8 }
+}
+
+priv fn process_session_line(
+    mut engine: core.McpHttpEngine,
+    line: [u8],
+    mut out_buf: std.bytes.Bytes,
+) -> bool needs { std.sys.Stdio } {
+    let cmd = try {
+        parse_session_command(line)?
+    } catch {
+        CliParseError.BadInput { detail } => {
+            return emit_session_cli_error(detail, mut out_buf)
+        }
+    }
+    match cmd {
+        .Http { req } => {
+            let resp = engine.handle_http(req)
+            write_session_http_response(resp, mut out_buf)
+        },
+        .ValidateSchema { schema_json, instance_json } => {
+            let err_opt: Option<(str, str)> = try {
+                core.validate_schema_str(schema_json, instance_json)?
+                .None
+            } catch {
+                core.ProtocolError.SchemaViolation { detail, path } => .Some((path, detail))
+                core.ProtocolError.InvalidJson { detail, offset } => {
+                    .Some(("", "invalid JSON at byte ${offset}: ${detail}"))
+                }
+                core.ProtocolError.HttpSecurityError { detail, .. }
+                | core.ProtocolError.SessionError { detail, .. }
+                | core.ProtocolError.Overflow { detail } => .Some(("", detail))
+                core.ProtocolError.TaskTransitionError { .. }
+                | core.ProtocolError.RateLimitExceeded { .. }
+                | core.ProtocolError.PayloadTooLarge { .. } => .Some(("", "schema validation failed"))
+            }
+            match err_opt {
+                .None => {
+                    let payload = std.json.encode(SessionSchemaValidResponse {
+                        ok: true,
+                        exit_code: 0u8,
+                        valid: true,
+                        detail: "ok",
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+                .Some((path, detail)) => {
+                    let payload = std.json.encode(SessionSchemaInvalidResponse {
+                        ok: false,
+                        exit_code: 1u8,
+                        valid: false,
+                        path: path,
+                        detail: detail,
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+            }
+        },
+        .ValidateJsonRpc { protocol_version, payload_json } => {
+            let pbytes = std.bytes.of_str(payload_json)
+            let res: Result<core.JsonRpcCheckResult, (i64, str)> = try {
+                .Ok(core.validate_jsonrpc_for_cli(pbytes.view_of(), protocol_version)?)
+            } catch {
+                e => .Err((core.JsonRpcErr.code(e), core.JsonRpcErr.message(e)))
+            }
+            match res {
+                .Ok(info) => {
+                    let payload = std.json.encode(SessionJsonRpcValidResponse {
+                        ok: true,
+                        exit_code: 0u8,
+                        valid: true,
+                        kind: info.kind,
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+                .Err((code, detail)) => {
+                    let payload = std.json.encode(SessionJsonRpcInvalidResponse {
+                        ok: false,
+                        exit_code: 1u8,
+                        valid: false,
+                        code: code,
+                        detail: detail,
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+            }
+        },
+        .Notify { session_id, method, params_json, resource_uri } => {
+            let res: Result<u64, str> = try {
+                .Ok(engine.emit_notification(session_id, method, params_json, resource_uri)?)
+            } catch {
+                e => .Err(core.ProtocolError.message(e))
+            }
+            match res {
+                .Ok(queued) => {
+                    let payload = std.json.encode(SessionNotifyResponse {
+                        ok: true,
+                        exit_code: 0u8,
+                        queued: queued,
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+                .Err(msg) => {
+                    let payload = std.json.encode(SessionOpFailResponse {
+                        ok: false,
+                        exit_code: 1u8,
+                        error: msg,
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+            }
+        },
+        .AdvanceTask { session_id, task_id, status, detail } => {
+            let res: Result<core.TaskRecord, str> = try {
+                .Ok(engine.advance_task(session_id, task_id, status, detail)?)
+            } catch {
+                e => .Err(core.ProtocolError.message(e))
+            }
+            match res {
+                .Ok(task) => {
+                    let payload = std.json.encode(SessionTaskResponse {
+                        ok: true,
+                        exit_code: 0u8,
+                        task: move task,
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+                .Err(msg) => {
+                    let payload = std.json.encode(SessionOpFailResponse {
+                        ok: false,
+                        exit_code: 1u8,
+                        error: msg,
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+            }
+        },
+        .Reset => {
+            engine = core.McpHttpEngine.new(core.default_engine_config())
+            let payload = std.json.encode(SessionResetResponse {
+                ok: true,
+                exit_code: 0u8,
+                reset: true,
+            })
+            write_json_line(payload, mut out_buf)
+        },
+        .Conformance => {
+            let summary = core.McpHttpEngine.run_self_conformance(0u64)
+            let code: u8 = if summary.passed { 0u8 } else { 1u8 }
+            let payload = std.json.encode(SessionConformanceResponse {
+                ok: summary.passed,
+                exit_code: code,
+                summary: move summary,
+            })
+            write_json_line(payload, mut out_buf)
+        },
+    }
+}
+
+priv fn trim_cr_end(line_buf: std.bytes.Bytes) -> u64 {
+    let n = line_buf.len()
+    if n > 0u64 && line_buf.byte(n - 1u64) == 13u8 {
+        n - 1u64
+    } else {
+        n
+    }
+}
+
+priv fn run_session_loop(mut out_buf: std.bytes.Bytes) -> u8 needs { std.sys.Stdio } {
+    let engine = core.McpHttpEngine.new(core.default_engine_config())
+    let chunk_buf = std.bytes.Bytes.with_capacity(8192u64)
+    let line_buf = std.bytes.Bytes.with_capacity(4096u64)
+    let oversized: bool = false
+
+    loop {
+        chunk_buf.clear()
+        let n_read = try {
+            std.sys.Stdio.read_in(mut chunk_buf)?
+        } catch {
+            e => {
+                let _ = emit_cli_error("stdin read failed: $e", mut out_buf)
+                return 2u8
+            }
+        }
+        if n_read == 0u64 {
+            if oversized {
+                if !emit_session_cli_error("session line exceeds ${MAX_SESSION_LINE_BYTES} byte limit", mut out_buf) {
+                    return 2u8
+                }
+            } else if line_buf.len() > 0u64 {
+                let end_idx = trim_cr_end(line_buf)
+                let wrote_ok = process_session_line(mut engine, line_buf.view_range(0u64, end_idx), mut out_buf)
+                line_buf.clear()
+                if !wrote_ok {
+                    return 2u8
+                }
+            }
+            break
+        }
+        let chunk_len = chunk_buf.len()
+        let cv = chunk_buf.view_of()
+        let scan_pos: u64 = 0u64
+        while scan_pos < chunk_len {
+            let nl_pos = std.bytes.find_byte(cv, scan_pos, chunk_len, 10u8)
+            if nl_pos < chunk_len {
+                if oversized {
+                    if !emit_session_cli_error("session line exceeds ${MAX_SESSION_LINE_BYTES} byte limit", mut out_buf) {
+                        return 2u8
+                    }
+                    line_buf.clear()
+                    oversized = false
+                } else if line_buf.is_empty() {
+                    let seg_len = nl_pos - scan_pos
+                    if seg_len > MAX_SESSION_LINE_BYTES {
+                        if !emit_session_cli_error("session line exceeds ${MAX_SESSION_LINE_BYTES} byte limit", mut out_buf) {
+                            return 2u8
+                        }
+                    } else {
+                        let end_idx = if seg_len > 0u64 && cv[nl_pos - 1u64] == 13u8 {
+                            nl_pos - 1u64
+                        } else {
+                            nl_pos
+                        }
+                        let wrote_ok = process_session_line(mut engine, cv[scan_pos..end_idx], mut out_buf)
+                        if !wrote_ok {
+                            return 2u8
+                        }
+                    }
+                } else {
+                    let seg_len = nl_pos - scan_pos
+                    if line_buf.len().saturating_add(seg_len) > MAX_SESSION_LINE_BYTES {
+                        line_buf.clear()
+                        if !emit_session_cli_error("session line exceeds ${MAX_SESSION_LINE_BYTES} byte limit", mut out_buf) {
+                            return 2u8
+                        }
+                    } else {
+                        if seg_len > 0u64 {
+                            line_buf.push_bytes(cv[scan_pos..nl_pos])
+                        }
+                        let end_idx = trim_cr_end(line_buf)
+                        let wrote_ok = process_session_line(mut engine, line_buf.view_range(0u64, end_idx), mut out_buf)
+                        line_buf.clear()
+                        if !wrote_ok {
+                            return 2u8
+                        }
+                    }
+                }
+                scan_pos = nl_pos + 1u64
+            } else {
+                if !oversized {
+                    let rem_len = chunk_len - scan_pos
+                    if line_buf.len().saturating_add(rem_len) > MAX_SESSION_LINE_BYTES {
+                        oversized = true
+                        line_buf.clear()
+                    } else if rem_len > 0u64 {
+                        line_buf.push_bytes(cv[scan_pos..chunk_len])
+                    }
+                }
+                break
+            }
+        }
+    }
+    0u8
+}
+
+pub fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let out_buf = std.bytes.Bytes.with_capacity(4096u64)
+    let args = std.os.args()
+    if args.len() != 1u64 {
+        return emit_cli_error("expected exactly 1 argument (validate|dispatch|conformance|--session)", mut out_buf)
+    }
+    let subcmd = args[0u64]
+    if subcmd == "--session" {
+        run_session_loop(mut out_buf)
+    } else if subcmd == "validate" {
+        match read_all_stdin_bounded() {
+            .Failed { detail } => emit_cli_error(detail, mut out_buf),
+            .Ready { bytes } => run_validate_bytes(bytes.view_of(), mut out_buf),
+        }
+    } else if subcmd == "dispatch" {
+        match read_all_stdin_bounded() {
+            .Failed { detail } => emit_cli_error(detail, mut out_buf),
+            .Ready { bytes } => run_dispatch_bytes(bytes.view_of(), mut out_buf),
+        }
+    } else if subcmd == "conformance" {
+        match read_all_stdin_bounded() {
+            .Failed { detail } => emit_cli_error(detail, mut out_buf),
+            .Ready { bytes } => run_conformance_bytes(bytes.view_of(), mut out_buf),
+        }
+    } else {
+        emit_cli_error("unknown subcommand: ${subcmd}", mut out_buf)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    run_cli()
+}

@@ -1,0 +1,773 @@
+namespace core
+
+priv fn test_headers_post(sid_opt: Option<str>, ver_opt: Option<str>) -> Vec<HttpHeader> {
+    let hdrs: Vec<HttpHeader> = Vec.new()
+    hdrs.push(HttpHeader { name: "Host", value: "127.0.0.1:8765" })
+    hdrs.push(HttpHeader { name: "Origin", value: "http://127.0.0.1:8765" })
+    hdrs.push(HttpHeader { name: "Content-Type", value: "application/json; charset=utf-8" })
+    hdrs.push(HttpHeader { name: "Accept", value: "application/json, text/event-stream" })
+    match sid_opt {
+        .Some(s) => hdrs.push(HttpHeader { name: "Mcp-Session-Id", value: s.clone() }),
+        .None => {},
+    }
+    match ver_opt {
+        .Some(v) => hdrs.push(HttpHeader { name: "MCP-Protocol-Version", value: v.clone() }),
+        .None => {},
+    }
+    hdrs
+}
+
+priv fn init_session(mut eng: McpHttpEngine, proto_ver: str, now_ms: u64) -> str {
+    let resp = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.None, .None),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"${proto_ver}\"}}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    assert resp.status == 200u16
+    match resp.session_id {
+        .Some(s) => s,
+        .None => {
+            assert false
+            ""
+        },
+    }
+}
+
+test "linear ResponsePermit finish_sse_response populates both body and sse_events" {
+    let req = HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: Vec.new(),
+        body: "",
+        now_ms: 0u64,
+        remote_is_loopback: true,
+    }
+    let permit = issue_permit(42u64, req)
+    assert ResponsePermit.request_seq(permit) == 42u64
+    let events: Vec<SseEvent> = Vec.new()
+    events.push(SseEvent { id: "s1-1", event: "message", data: "{\"ok\":true}" })
+    events.push(SseEvent { id: "s1-2", event: "message", data: "line1\nline2" })
+    let resp = finish_sse_response(
+        move permit,
+        200u16,
+        .Some("s1"),
+        .Some(PROTO_2026_07_28),
+        events,
+        Vec.new(),
+    )
+    assert resp.status == 200u16
+    assert resp.content_type == "text/event-stream"
+    assert resp.sse_events.len() == 2u64
+    assert std.text.contains(resp.body, "id: s1-1\nevent: message\ndata: {\"ok\":true}\n\n")
+    assert std.text.contains(resp.body, "data: line1\ndata: line2\n\n")
+}
+
+test "json_guard rejects duplicate keys including uXXXX escapes NaN Infinity trailing and oversized" {
+    let dup = "{\"a\":1,\"\\u0061\":2}"
+    let r1 = try { validate_json_strict(std.bytes.of_str(dup).view_of())? }
+    assert r1.is_err()
+
+    let nan_s = "{\"x\":NaN}"
+    assert (try { validate_json_strict(std.bytes.of_str(nan_s).view_of())? }).is_err()
+
+    let inf_s = "{\"x\":Infinity}"
+    assert (try { validate_json_strict(std.bytes.of_str(inf_s).view_of())? }).is_err()
+
+    let trail = "{\"a\":1} 2"
+    assert (try { validate_json_strict(std.bytes.of_str(trail).view_of())? }).is_err()
+
+    // Payload cap
+    let over_res = try {
+        validate_json_with_limit(std.bytes.of_str("{\"a\":1}").view_of(), 4u64)?
+    }
+    assert over_res.is_err()
+
+    // Invalid JSON-RPC envelope cases
+    let bad_ver = "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}"
+    assert (try { validate_jsonrpc_for_cli(std.bytes.of_str(bad_ver).view_of(), PROTO_2026_07_28)? }).is_err()
+
+    let bad_id_bool = "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}"
+    assert (try { validate_jsonrpc_for_cli(std.bytes.of_str(bad_id_bool).view_of(), PROTO_2026_07_28)? }).is_err()
+
+    let bad_id_float = "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}"
+    assert (try { validate_jsonrpc_for_cli(std.bytes.of_str(bad_id_float).view_of(), PROTO_2026_07_28)? }).is_err()
+
+    let bad_unknown = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"smuggled\":true}"
+    assert (try { validate_jsonrpc_for_cli(std.bytes.of_str(bad_unknown).view_of(), PROTO_2026_07_28)? }).is_err()
+
+    let bad_batch_26 = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]"
+    assert (try { validate_jsonrpc_for_cli(std.bytes.of_str(bad_batch_26).view_of(), PROTO_2026_07_28)? }).is_err()
+
+    let ok_batch_03 = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]"
+    let ok_res = validate_jsonrpc_for_cli(std.bytes.of_str(ok_batch_03).view_of(), PROTO_2025_03_26)?
+    assert ok_res.is_batch
+}
+
+test "schema subset validates types utf8 scalar lengths integer vs float/bool enum additionalProperties and items" {
+    let s = "{\"type\":\"object\",\"required\":[\"name\",\"count\",\"flag\"],\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":2,\"maxLength\":3},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10},\"flag\":{\"type\":\"boolean\"},\"mode\":{\"type\":\"string\",\"enum\":[\"fast\",\"safe\"]},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}}}"
+
+    // "a🚀" is 2 Unicode scalars (5 UTF-8 bytes) -> passes minLength: 2, maxLength: 3
+    let ok = "{\"name\":\"a🚀\",\"count\":5,\"flag\":true,\"mode\":\"fast\",\"tags\":[\"x\",\"y\"]}"
+    validate_schema_str(s, ok)?
+
+    // "a🚀b👍" is 4 Unicode scalars -> fails maxLength: 3
+    let too_long = "{\"name\":\"a🚀b👍\",\"count\":5,\"flag\":true}"
+    assert (try { validate_schema_str(s, too_long)? }).is_err()
+
+    // float 1.5 rejected by integer
+    let float_int = "{\"name\":\"ab\",\"count\":1.5,\"flag\":true}"
+    assert (try { validate_schema_str(s, float_int)? }).is_err()
+
+    // boolean rejected by integer
+    let bool_int = "{\"name\":\"ab\",\"count\":true,\"flag\":true}"
+    assert (try { validate_schema_str(s, bool_int)? }).is_err()
+
+    // 0/1 rejected by boolean
+    let num_bool = "{\"name\":\"ab\",\"count\":2,\"flag\":1}"
+    assert (try { validate_schema_str(s, num_bool)? }).is_err()
+
+    // additionalProperties: false rejects unknown key
+    let extra_prop = "{\"name\":\"ab\",\"count\":2,\"flag\":false,\"extra\":1}"
+    assert (try { validate_schema_str(s, extra_prop)? }).is_err()
+
+    // enum rejection
+    let bad_enum = "{\"name\":\"ab\",\"count\":2,\"flag\":false,\"mode\":\"turbo\"}"
+    assert (try { validate_schema_str(s, bad_enum)? }).is_err()
+
+    // items validation
+    let bad_item = "{\"name\":\"ab\",\"count\":2,\"flag\":false,\"tags\":[\"\"]}"
+    assert (try { validate_schema_str(s, bad_item)? }).is_err()
+}
+
+test "http security enforces Host Origin Accept Content-Type Content-Length 405 404 and protocol version" {
+    let eng = McpHttpEngine.new(default_engine_config())
+
+    // 404 on wrong path
+    let r404 = eng.handle_http(HttpRequest {
+        method: "GET",
+        path: "/health",
+        headers: test_headers_post(.None, .None),
+        body: "",
+        now_ms: 100u64,
+        remote_is_loopback: true,
+    })
+    assert r404.status == 404u16
+
+    // 405 + Allow on PUT
+    let r405 = eng.handle_http(HttpRequest {
+        method: "PUT",
+        path: "/mcp",
+        headers: test_headers_post(.None, .None),
+        body: "",
+        now_ms: 100u64,
+        remote_is_loopback: true,
+    })
+    assert r405.status == 405u16
+    assert r405.headers[0u64].name == "Allow"
+
+    // 403 on bad Host variants (userinfo, path, invalid port, evil host)
+    let bad_hosts: Vec<str> = Vec.new()
+    bad_hosts.push("user@127.0.0.1:8765")
+    bad_hosts.push("127.0.0.1/path")
+    bad_hosts.push("127.0.0.1:0")
+    bad_hosts.push("127.0.0.1:99999")
+    bad_hosts.push("127.0.0.1:abc")
+    bad_hosts.push("[::1")
+    bad_hosts.push("127.0.0.1.evil.com")
+    for i in 0u64..bad_hosts.len() {
+        let hdrs: Vec<HttpHeader> = Vec.new()
+        hdrs.push(HttpHeader { name: "Host", value: bad_hosts[i].clone() })
+        hdrs.push(HttpHeader { name: "Content-Type", value: "application/json" })
+        hdrs.push(HttpHeader { name: "Accept", value: "application/json, text/event-stream" })
+        let r = eng.handle_http(HttpRequest {
+            method: "POST",
+            path: "/mcp",
+            headers: move hdrs,
+            body: "{}",
+            now_ms: 100u64,
+            remote_is_loopback: true,
+        })
+        assert r.status == 403u16
+    }
+
+    // 403 on bad Origin variants
+    let bad_origins: Vec<str> = Vec.new()
+    bad_origins.push("null")
+    bad_origins.push("https://evil.example")
+    bad_origins.push("http://127.0.0.1.evil.com")
+    bad_origins.push("http://127.0.0.1/evil")
+    bad_origins.push("http://user@127.0.0.1:8765")
+    bad_origins.push("http://127.0.0.1:0")
+    for i in 0u64..bad_origins.len() {
+        let hdrs: Vec<HttpHeader> = Vec.new()
+        hdrs.push(HttpHeader { name: "Host", value: "127.0.0.1:8765" })
+        hdrs.push(HttpHeader { name: "Origin", value: bad_origins[i].clone() })
+        hdrs.push(HttpHeader { name: "Content-Type", value: "application/json" })
+        hdrs.push(HttpHeader { name: "Accept", value: "application/json, text/event-stream" })
+        let r = eng.handle_http(HttpRequest {
+            method: "POST",
+            path: "/mcp",
+            headers: move hdrs,
+            body: "{}",
+            now_ms: 100u64,
+            remote_is_loopback: true,
+        })
+        assert r.status == 403u16
+    }
+
+    // 406 on */* only or ;q=0
+    let hdrs_star: Vec<HttpHeader> = Vec.new()
+    hdrs_star.push(HttpHeader { name: "Host", value: "localhost:8765" })
+    hdrs_star.push(HttpHeader { name: "Content-Type", value: "application/json" })
+    hdrs_star.push(HttpHeader { name: "Accept", value: "*/*" })
+    assert eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move hdrs_star,
+        body: "{}",
+        now_ms: 100u64,
+        remote_is_loopback: true,
+    }).status == 406u16
+
+    let hdrs_q0: Vec<HttpHeader> = Vec.new()
+    hdrs_q0.push(HttpHeader { name: "Host", value: "[::1]:8765" })
+    hdrs_q0.push(HttpHeader { name: "Content-Type", value: "application/json" })
+    hdrs_q0.push(HttpHeader { name: "Accept", value: "application/json, text/event-stream;q=0" })
+    assert eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move hdrs_q0,
+        body: "{}",
+        now_ms: 100u64,
+        remote_is_loopback: true,
+    }).status == 406u16
+
+    // 415 on wrong Content-Type
+    let hdrs_ct: Vec<HttpHeader> = Vec.new()
+    hdrs_ct.push(HttpHeader { name: "Host", value: "127.0.0.1" })
+    hdrs_ct.push(HttpHeader { name: "Content-Type", value: "text/plain" })
+    hdrs_ct.push(HttpHeader { name: "Accept", value: "application/json, text/event-stream" })
+    assert eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move hdrs_ct,
+        body: "{}",
+        now_ms: 100u64,
+        remote_is_loopback: true,
+    }).status == 415u16
+}
+
+test "protocol version negotiation batching and backwards compatibility across 4 revisions" {
+    let eng = McpHttpEngine.new(default_engine_config())
+
+    // 2025-03-26: omitting MCP-Protocol-Version is allowed and batching is allowed
+    let sid_03 = init_session(mut eng, PROTO_2025_03_26, 1000u64)
+    let r_batch = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_03.clone()), .None),
+        body: "[{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]",
+        now_ms: 1001u64,
+        remote_is_loopback: true,
+    })
+    assert r_batch.status == 200u16
+    assert std.text.starts_with(r_batch.body, "[")
+
+    // Batch of only notifications -> 202 Accepted
+    let r_batch_notif = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_03.clone()), .None),
+        body: "[{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]",
+        now_ms: 1002u64,
+        remote_is_loopback: true,
+    })
+    assert r_batch_notif.status == 202u16
+
+    // 2025-06-18: missing MCP-Protocol-Version -> 400, batch -> 400
+    let sid_06 = init_session(mut eng, PROTO_2025_06_18, 1000u64)
+    let r_missing_pv = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_06.clone()), .None),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}",
+        now_ms: 1003u64,
+        remote_is_loopback: true,
+    })
+    assert r_missing_pv.status == 400u16
+
+    let r_batch_06 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_06), .Some(PROTO_2025_06_18)),
+        body: "[{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}]",
+        now_ms: 1004u64,
+        remote_is_loopback: true,
+    })
+    assert r_batch_06.status == 400u16
+
+    // Unknown requested version negotiates to 2025-11-25
+    let r_unknown_init = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.None, .None),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\"}}",
+        now_ms: 1005u64,
+        remote_is_loopback: true,
+    })
+    assert r_unknown_init.status == 200u16
+    assert r_unknown_init.protocol_version == .Some(PROTO_2025_11_25)
+}
+
+test "tasks lifecycle session isolation task_support and 2025-11-25 vs 2026-07-28 tasks/result" {
+    let eng = McpHttpEngine.new(default_engine_config())
+    let sid_25 = init_session(mut eng, PROTO_2025_11_25, 1000u64)
+    let sid_28 = init_session(mut eng, PROTO_2026_07_28, 1000u64)
+
+    // task_support: forbidden rejects task param on echo_validated
+    let r_forbid = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_28.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo_validated\",\"arguments\":{\"message\":\"hi\",\"count\":1,\"mode\":\"fast\"},\"task\":{\"ttl\":1000}}}",
+        now_ms: 1001u64,
+        remote_is_loopback: true,
+    })
+    assert r_forbid.status == 200u16
+    assert std.text.contains(r_forbid.body, "-32602")
+
+    // task_support: required rejects non-task call on approval_task
+    let r_req = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_28.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"approval_task\",\"arguments\":{\"action\":\"deploy\"}}}",
+        now_ms: 1002u64,
+        remote_is_loopback: true,
+    })
+    assert std.text.contains(r_req.body, "-32602")
+
+    // auto_advance: false stays in submitted
+    let r_sub = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_25.clone()), .Some(PROTO_2025_11_25)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"approval_task\",\"arguments\":{\"action\":\"deploy\",\"auto_advance\":false},\"task\":{\"ttl\":5000}}}",
+        now_ms: 1003u64,
+        remote_is_loopback: true,
+    })
+    assert std.text.contains(r_sub.body, "\"submitted\"")
+    let tid_25 = "task-${sid_25}-1"
+
+    // Cross-session access from sid_28 to sid_25's task is rejected with -32602
+    let r_cross = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_28.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tasks/get\",\"params\":{\"taskId\":\"${tid_25}\"}}",
+        now_ms: 1004u64,
+        remote_is_loopback: true,
+    })
+    assert std.text.contains(r_cross.body, "-32602")
+
+    // Advance sid_25 task manually -> working -> input_required -> completed, then tasks/result succeeds in 2025-11-25
+    let _ = eng.advance_task(sid_25, tid_25, "working", .None)?
+    let _ = eng.advance_task(sid_25, tid_25, "input_required", .None)?
+    let r_upd_25 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_25.clone()), .Some(PROTO_2025_11_25)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tasks/update\",\"params\":{\"taskId\":\"${tid_25}\",\"input\":{\"approved\":true,\"reason\":\"ok-now\"}}}",
+        now_ms: 1005u64,
+        remote_is_loopback: true,
+    })
+    assert std.text.contains(r_upd_25.body, "\"completed\"")
+
+    let r_res_25 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_25), .Some(PROTO_2025_11_25)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tasks/result\",\"params\":{\"taskId\":\"${tid_25}\"}}",
+        now_ms: 1006u64,
+        remote_is_loopback: true,
+    })
+    assert r_res_25.status == 200u16
+    assert !std.text.contains(r_res_25.body, "\"error\"")
+
+    // In 2026-07-28, tasks/result returns -32601
+    let r_res_28 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_28), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tasks/result\",\"params\":{\"taskId\":\"task-x\"}}",
+        now_ms: 1007u64,
+        remote_is_loopback: true,
+    })
+    assert std.text.contains(r_res_28.body, "-32601")
+}
+
+test "subscriptions/listen filtered notifications and GET /mcp Last-Event-ID replay" {
+    let eng = McpHttpEngine.new(default_engine_config())
+    let sid = init_session(mut eng, PROTO_2026_07_28, 2000u64)
+
+    let r_listen = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"subscriptions/listen\",\"params\":{\"toolsListChanged\":true,\"resourceSubscriptions\":[\"mem://doc1\"]}}",
+        now_ms: 2001u64,
+        remote_is_loopback: true,
+    })
+    assert r_listen.status == 200u16
+    assert r_listen.sse_events.len() == 2u64
+    let first_id = r_listen.sse_events[0u64].id.clone()
+
+    // Filtered vs matching notifications
+    assert eng.emit_notification(sid, "notifications/tools/list_changed", "{}", .None)? == 1u64
+    assert eng.emit_notification(sid, "notifications/prompts/list_changed", "{}", .None)? == 0u64
+    assert eng.emit_notification(sid, "notifications/resources/updated", "{\"uri\":\"mem://doc1\"}", .Some("mem://doc1"))? == 1u64
+    assert eng.emit_notification(sid, "notifications/resources/updated", "{\"uri\":\"mem://other\"}", .Some("mem://other"))? == 0u64
+
+    let get_hdrs: Vec<HttpHeader> = Vec.new()
+    get_hdrs.push(HttpHeader { name: "Host", value: "127.0.0.1:8765" })
+    get_hdrs.push(HttpHeader { name: "Accept", value: "text/event-stream" })
+    get_hdrs.push(HttpHeader { name: "Mcp-Session-Id", value: sid.clone() })
+    get_hdrs.push(HttpHeader { name: "MCP-Protocol-Version", value: PROTO_2026_07_28 })
+    get_hdrs.push(HttpHeader { name: "Last-Event-ID", value: first_id })
+
+    let r_replay = eng.handle_http(HttpRequest {
+        method: "GET",
+        path: "/mcp",
+        headers: move get_hdrs,
+        body: "",
+        now_ms: 2002u64,
+        remote_is_loopback: true,
+    })
+    assert r_replay.status == 200u16
+    assert r_replay.content_type == "text/event-stream"
+    // Events after first_id: ack + tools/list_changed + resources/updated(doc1) = 3 events
+    assert r_replay.sse_events.len() == 3u64
+}
+
+test "McpHttpEngine run_self_conformance passes 100 percent" {
+    let summary = McpHttpEngine.run_self_conformance(5000u64)
+    assert summary.passed
+    assert summary.failed == 0u64
+    assert summary.total >= 12u64
+}
+
+test "prop adversarial host origin and accept probes always rejected cleanly" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let eng = McpHttpEngine.new(default_engine_config())
+    let mode = t.pick(4u64)
+    let hdrs: Vec<HttpHeader> = Vec.new()
+    if mode == 0u64 {
+        hdrs.push(HttpHeader { name: "Host", value: "evil-${seed}.example:8765" })
+        hdrs.push(HttpHeader { name: "Content-Type", value: "application/json" })
+        hdrs.push(HttpHeader { name: "Accept", value: "application/json, text/event-stream" })
+    } else if mode == 1u64 {
+        hdrs.push(HttpHeader { name: "Host", value: "127.0.0.1:8765" })
+        hdrs.push(HttpHeader { name: "Origin", value: "https://evil-${seed}.example" })
+        hdrs.push(HttpHeader { name: "Content-Type", value: "application/json" })
+        hdrs.push(HttpHeader { name: "Accept", value: "application/json, text/event-stream" })
+    } else if mode == 2u64 {
+        hdrs.push(HttpHeader { name: "Host", value: "127.0.0.1:8765" })
+        hdrs.push(HttpHeader { name: "Content-Type", value: "application/json" })
+        hdrs.push(HttpHeader { name: "Accept", value: "application/json" })
+    } else {
+        hdrs.push(HttpHeader { name: "Host", value: "127.0.0.1:8765" })
+        hdrs.push(HttpHeader { name: "Content-Type", value: "text/plain" })
+        hdrs.push(HttpHeader { name: "Accept", value: "application/json, text/event-stream" })
+    }
+    let resp = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move hdrs,
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+        now_ms: seed,
+        remote_is_loopback: true,
+    })
+    if mode == 0u64 || mode == 1u64 {
+        assert resp.status == 403u16
+    } else if mode == 2u64 {
+        assert resp.status == 406u16
+    } else {
+        assert resp.status == 415u16
+    }
+}
+
+test "prop echo_validated schema and JSON-RPC round-trip" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let eng = McpHttpEngine.new(default_engine_config())
+    let sid = init_session(mut eng, PROTO_2026_07_28, 1000u64)
+
+    let count = 1u64 + t.pick(100u64)
+    let mode = if t.pick(2u64) == 0u64 { "fast" } else { "safe" }
+    let valid_call = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":${seed},\"method\":\"tools/call\",\"params\":{\"name\":\"echo_validated\",\"arguments\":{\"message\":\"msg-${seed}\",\"count\":${count},\"mode\":\"${mode}\"}}}",
+        now_ms: 1001u64,
+        remote_is_loopback: true,
+    })
+    assert valid_call.status == 200u16
+    assert !std.text.contains(valid_call.body, "\"error\"")
+
+    let bad_count = 101u64 + t.pick(50u64)
+    let invalid_call = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":${seed},\"method\":\"tools/call\",\"params\":{\"name\":\"echo_validated\",\"arguments\":{\"message\":\"msg\",\"count\":${bad_count},\"mode\":\"${mode}\"}}}",
+        now_ms: 1002u64,
+        remote_is_loopback: true,
+    })
+    assert invalid_call.status == 200u16
+    assert std.text.contains(invalid_call.body, "-32602")
+}
+
+test "prop sliding window rate limit with non-monotonic clock and zero window guard" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let cfg = default_engine_config()
+    cfg.rate_limit_max = 3u64
+    cfg.rate_limit_window_ms = if t.pick(4u64) == 0u64 { 0u64 } else { 1000u64 }
+    let eng = McpHttpEngine.new(cfg)
+    let sid = init_session(mut eng, PROTO_2026_07_28, 5000u64)
+
+    // First request recorded at initialize (1). Send 2 more -> allowed.
+    let now_cur: u64 = 5000u64
+    for i in 0u64..2u64 {
+        let delta = t.pick(100u64)
+        now_cur = if t.pick(3u64) == 0u64 {
+            now_cur.saturating_sub(delta)
+        } else {
+            now_cur.saturating_add(delta)
+        }
+        let r = eng.handle_http(HttpRequest {
+            method: "POST",
+            path: "/mcp",
+            headers: test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28)),
+            body: "{\"jsonrpc\":\"2.0\",\"id\":${i},\"method\":\"ping\"}",
+            now_ms: now_cur,
+            remote_is_loopback: true,
+        })
+        assert r.status == 200u16
+    }
+
+    // 4th within window -> 429 + Retry-After
+    let r429 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}",
+        now_ms: now_cur,
+        remote_is_loopback: true,
+    })
+    assert r429.status == 429u16
+    assert !r429.headers.is_empty()
+    assert r429.headers[0u64].name == "Retry-After"
+}
+
+test "content length mismatch 400 oversized 413 disabled delete 405 and SessionLease termination" {
+    let cfg = default_engine_config()
+    cfg.allow_delete_session = false
+    cfg.max_payload_bytes = 256u64
+    let eng = McpHttpEngine.new(cfg)
+
+    let sid = init_session(mut eng, PROTO_2026_07_28, 1000u64)
+
+    // DELETE disabled -> 405 with Allow: GET, POST
+    let r_del = eng.handle_http(HttpRequest {
+        method: "DELETE",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "",
+        now_ms: 1001u64,
+        remote_is_loopback: true,
+    })
+    assert r_del.status == 405u16
+    assert r_del.headers[0u64].name == "Allow"
+    assert r_del.headers[0u64].value == "GET, POST"
+
+    // Content-Length mismatch -> 400
+    let hdrs_cl = test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28))
+    hdrs_cl.push(HttpHeader { name: "Content-Length", value: "99" })
+    let r_cl = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move hdrs_cl,
+        body: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}",
+        now_ms: 1002u64,
+        remote_is_loopback: true,
+    })
+    assert r_cl.status == 400u16
+
+    // Content-Length > max_payload_bytes -> 413
+    let hdrs_413 = test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28))
+    hdrs_413.push(HttpHeader { name: "Content-Length", value: "300" })
+    let r_413 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move hdrs_413,
+        body: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}",
+        now_ms: 1003u64,
+        remote_is_loopback: true,
+    })
+    assert r_413.status == 413u16
+
+    // Linear SessionLease checkout/commit/terminate
+    let lease1 = checkout_session_lease(mut eng, sid)?
+    assert SessionLease.id(lease1) == sid
+    let next_s = SessionLease.seq(lease1) + 1u64
+    commit_session_lease(mut eng, move lease1, next_s)
+    let lease2 = checkout_session_lease(mut eng, sid)?
+    assert SessionLease.seq(lease2) == next_s
+    terminate_session_lease(mut eng, move lease2)
+    let term_ok = try {
+        let l_bad = checkout_session_lease(mut eng, sid)?
+        terminate_session_lease(mut eng, move l_bad)
+        false
+    } catch {
+        ProtocolError.SessionError { status, .. } => status == 404u16
+        ProtocolError.InvalidJson { .. }
+        | ProtocolError.SchemaViolation { .. }
+        | ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => false
+    }
+    assert term_ok
+}
+
+test "prop sse replay and tasks cross-session isolation" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let eng = McpHttpEngine.new(default_engine_config())
+    let sid_a = init_session(mut eng, PROTO_2026_07_28, 1000u64)
+    let sid_b = init_session(mut eng, PROTO_2026_07_28, 1000u64)
+
+    let _ = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_a.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"subscriptions/listen\",\"params\":{\"toolsListChanged\":true,\"includeTasks\":true}}",
+        now_ms: 1001u64,
+        remote_is_loopback: true,
+    })
+
+    let extra = 1u64 + t.pick(5u64)
+    for i in 0u64..extra {
+        let q = eng.emit_notification(sid_a, "notifications/tools/list_changed", "{\"n\":${i}}", .None)?
+        assert q == 1u64
+    }
+
+    // Create task in session A
+    let r_task = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_a.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"approval_task\",\"arguments\":{\"action\":\"act-${seed}\"},\"task\":{\"ttl\":1000}}}",
+        now_ms: 1002u64,
+        remote_is_loopback: true,
+    })
+    assert r_task.status == 200u16
+    let tid_a = "task-${sid_a}-1"
+
+    // Session B must not access session A's task
+    let r_b_get = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid_b), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tasks/get\",\"params\":{\"taskId\":\"${tid_a}\"}}",
+        now_ms: 1003u64,
+        remote_is_loopback: true,
+    })
+    assert std.text.contains(r_b_get.body, "-32602")
+
+    // Replay from seq 2 should yield `extra` notification events + 1 task notification = extra + 1
+    let get_hdrs: Vec<HttpHeader> = Vec.new()
+    get_hdrs.push(HttpHeader { name: "Host", value: "127.0.0.1:8765" })
+    get_hdrs.push(HttpHeader { name: "Accept", value: "text/event-stream" })
+    get_hdrs.push(HttpHeader { name: "Mcp-Session-Id", value: sid_a.clone() })
+    get_hdrs.push(HttpHeader { name: "MCP-Protocol-Version", value: PROTO_2026_07_28 })
+    get_hdrs.push(HttpHeader { name: "Last-Event-ID", value: "${sid_a}-2" })
+    let r_rep = eng.handle_http(HttpRequest {
+        method: "GET",
+        path: "/mcp",
+        headers: move get_hdrs,
+        body: "",
+        now_ms: 1004u64,
+        remote_is_loopback: true,
+    })
+    assert r_rep.status == 200u16
+    assert r_rep.sse_events.len() == extra + 1u64
+}
+
+test "HttpRequest and EngineConfig json decode defaults work for CLI" {
+    let req = std.json.decode<HttpRequest>("{\"method\":\"GET\",\"path\":\"/mcp\",\"headers\":[],\"body\":\"\"}")?
+    assert req.now_ms == 0u64
+    assert req.remote_is_loopback
+
+    let cfg = std.json.decode<EngineConfig>("{\"allowed_origins\":[\"http://127.0.0.1\"],\"allowed_hosts\":[\"127.0.0.1\"]}")?
+    assert cfg.allow_delete_session
+    assert cfg.max_payload_bytes == MAX_PAYLOAD_BYTES
+    assert cfg.rate_limit_max == DEFAULT_RATE_LIMIT_MAX
+    assert cfg.rate_limit_window_ms == DEFAULT_RATE_LIMIT_WINDOW_MS
+}
+
+test "regression rate limit enforces cap at now_ms 0 and now_ms lt window_ms" {
+    let eng = McpHttpEngine.new(default_engine_config())
+    let sid = init_session(mut eng, PROTO_2026_07_28, 0u64)
+
+    // initialize counted as 1; next 59 requests at now_ms = 0 must succeed (total 60)
+    for i in 0u64..59u64 {
+        let r = eng.handle_http(HttpRequest {
+            method: "POST",
+            path: "/mcp",
+            headers: test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28)),
+            body: "{\"jsonrpc\":\"2.0\",\"id\":${i},\"method\":\"ping\"}",
+            now_ms: 0u64,
+            remote_is_loopback: true,
+        })
+        assert r.status == 200u16
+    }
+
+    // 61st request at now_ms = 0 must trigger 429 + Retry-After
+    let r429_zero = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"ping\"}",
+        now_ms: 0u64,
+        remote_is_loopback: true,
+    })
+    assert r429_zero.status == 429u16
+    assert !r429_zero.headers.is_empty()
+    assert r429_zero.headers[0u64].name == "Retry-After"
+
+    // Request at now_ms = 5000 (< 10000ms window) is still rate limited
+    let r429_mid = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":61,\"method\":\"ping\"}",
+        now_ms: 5000u64,
+        remote_is_loopback: true,
+    })
+    assert r429_mid.status == 429u16
+
+    // Once window expires (now_ms = 10000), request succeeds again
+    let r200_after = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: test_headers_post(.Some(sid), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":62,\"method\":\"ping\"}",
+        now_ms: 10000u64,
+        remote_is_loopback: true,
+    })
+    assert r200_after.status == 200u16
+}

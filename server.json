@@ -1,0 +1,11 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.lestercrafton/blood-mcp-http",
+  "title": "Blood MCP HTTP",
+  "description": "Zero-capability MCP Streamable HTTP protocol engine and linear session server in Blood.",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/lestercrafton/blood-mcp-http",
+    "source": "github"
+  }
+}

@@ -1,0 +1,2778 @@
+namespace core
+
+priv struct SessionRecord {
+    pub session_id: str,
+    pub version: McpProtoVersion,
+    pub next_seq: u64,
+    pub terminated: bool,
+    pub rate_timestamps_ms: Vec<u64>,
+    pub sse_buffer: SseBuffer,
+    pub tasks: Vec<TaskRecord>,
+    pub subscriptions: Vec<SubscriptionRecord>,
+}
+
+pub struct McpHttpEngine {
+    priv config: EngineConfig,
+    priv tools: Vec<ToolDef>,
+    priv sessions: std.Map<str, SessionRecord>,
+    priv active_session_count: u64,
+    priv next_req_id: u64,
+    priv next_session_num: u64,
+    priv next_task_num: u64,
+    priv next_sub_num: u64,
+    priv scratch: std.bytes.Bytes,
+}
+
+priv fn make_jsonrpc_error_body_into(
+    mut scratch: std.bytes.Bytes,
+    id_raw_opt: Option<str>,
+    code: i64,
+    message: str,
+) -> str {
+    scratch.clear()
+    scratch.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    match id_raw_opt {
+        .Some(id_s) => {
+            if id_s.len() > 0u64 {
+                scratch.push_str(id_s)
+            } else {
+                scratch.push_str("null")
+            }
+        },
+        .None => scratch.push_str("null"),
+    }
+    scratch.push_str(",\"error\":{\"code\":")
+    scratch.push_i64(code)
+    scratch.push_str(",\"message\":")
+    std.json.push_str(mut scratch, message)
+    scratch.push_str("}}")
+    try {
+        scratch.to_str()?
+    } catch {
+        std.Malformed { .. } => "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"encoding error\"}}"
+    }
+}
+
+priv fn make_jsonrpc_error_body(id_raw_opt: Option<str>, code: i64, message: str) -> str {
+    let scratch = std.bytes.Bytes.with_capacity(128u64)
+    make_jsonrpc_error_body_into(mut scratch, id_raw_opt, code, message)
+}
+
+priv fn make_jsonrpc_result_body_into(
+    mut scratch: std.bytes.Bytes,
+    id_raw: str,
+    result_raw_json: str,
+) -> str {
+    scratch.clear()
+    scratch.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    if id_raw.len() > 0u64 {
+        scratch.push_str(id_raw)
+    } else {
+        scratch.push_str("null")
+    }
+    scratch.push_str(",\"result\":")
+    if result_raw_json.len() > 0u64 {
+        scratch.push_str(result_raw_json)
+    } else {
+        scratch.push_str("null")
+    }
+    scratch.push_byte(125u8)
+    try {
+        scratch.to_str()?
+    } catch {
+        std.Malformed { .. } => "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":null}"
+    }
+}
+
+priv fn make_jsonrpc_result_body(id_raw: str, result_raw_json: str) -> str {
+    let scratch = std.bytes.Bytes.with_capacity(result_raw_json.len().saturating_add(64u64))
+    make_jsonrpc_result_body_into(mut scratch, id_raw, result_raw_json)
+}
+
+priv fn make_http_error_body_into(mut scratch: std.bytes.Bytes, code: str, detail: str) -> str {
+    scratch.clear()
+    scratch.push_str("{\"error\":")
+    std.json.push_str(mut scratch, code)
+    scratch.push_str(",\"detail\":")
+    std.json.push_str(mut scratch, detail)
+    scratch.push_byte(125u8)
+    try {
+        scratch.to_str()?
+    } catch {
+        std.Malformed { .. } => "{\"error\":\"internal_error\",\"detail\":\"encoding error\"}"
+    }
+}
+
+priv fn make_http_error_body(code: str, detail: str) -> str {
+    let scratch = std.bytes.Bytes.with_capacity(128u64)
+    make_http_error_body_into(mut scratch, code, detail)
+}
+
+priv fn default_tools() -> Vec<ToolDef> {
+    let list: Vec<ToolDef> = Vec.new()
+    list.push(ToolDef {
+        name: "echo_validated",
+        description: "Echo validated message, count, mode, and optional tags",
+        input_schema_json: "{\"type\":\"object\",\"required\":[\"message\",\"count\",\"mode\"],\"additionalProperties\":false,\"properties\":{\"message\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100},\"mode\":{\"type\":\"string\",\"enum\":[\"fast\",\"safe\"]},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}}}",
+        task_support: "forbidden",
+    })
+    list.push(ToolDef {
+        name: "approval_task",
+        description: "Deterministic task requiring human approval input",
+        input_schema_json: "{\"type\":\"object\",\"required\":[\"action\"],\"additionalProperties\":false,\"properties\":{\"action\":{\"type\":\"string\",\"minLength\":1},\"auto_advance\":{\"type\":\"boolean\"}}}",
+        task_support: "required",
+    })
+    list
+}
+
+priv fn clone_engine_config(c: EngineConfig) -> EngineConfig {
+    let origins: Vec<str> = Vec.with_capacity(c.allowed_origins.len())
+    for i in 0u64..c.allowed_origins.len() {
+        origins.push(c.allowed_origins[i].clone())
+    }
+    let hosts: Vec<str> = Vec.with_capacity(c.allowed_hosts.len())
+    for i in 0u64..c.allowed_hosts.len() {
+        hosts.push(c.allowed_hosts[i].clone())
+    }
+    EngineConfig {
+        allowed_origins: move origins,
+        allowed_hosts: move hosts,
+        allow_delete_session: c.allow_delete_session,
+        max_payload_bytes: c.max_payload_bytes,
+        rate_limit_max: c.rate_limit_max,
+        rate_limit_window_ms: c.rate_limit_window_ms,
+    }
+}
+
+pub fn McpHttpEngine.new(config: EngineConfig) -> McpHttpEngine {
+    McpHttpEngine {
+        config: clone_engine_config(config),
+        tools: default_tools(),
+        sessions: std.Map.new(),
+        active_session_count: 0u64,
+        next_req_id: 1u64,
+        next_session_num: 1u64,
+        next_task_num: 1u64,
+        next_sub_num: 1u64,
+        scratch: std.bytes.Bytes.with_capacity(4096u64),
+    }
+}
+
+pub fn McpHttpEngine.register_tool(mut e: McpHttpEngine, move tool: ToolDef) fails { ProtocolError } {
+    if e.tools.len() >= MAX_ALLOWED_TOOLS {
+        fail .SessionError {
+            status: 400u16,
+            detail: "maximum registered tool count (${MAX_ALLOWED_TOOLS}) reached",
+        }
+    }
+    if tool.name.len() == 0u64 {
+        fail .SchemaViolation { detail: "tool name must not be empty", path: "/name" }
+    }
+    if tool.task_support != "forbidden" && tool.task_support != "optional" && tool.task_support != "required" {
+        fail .SchemaViolation {
+            detail: "invalid task_support '${tool.task_support}'",
+            path: "/task_support",
+        }
+    }
+    for i in 0u64..e.tools.len() {
+        if e.tools[i].name == tool.name {
+            fail .SchemaViolation {
+                detail: "duplicate tool '${tool.name}'",
+                path: "/name",
+            }
+        }
+    }
+    let schema_bytes = std.bytes.of_str(tool.input_schema_json)
+    validate_json_strict(schema_bytes.view_of())?
+    e.tools.push(move tool)
+}
+
+pub fn McpHttpEngine.checkout_lease_internal(mut e: McpHttpEngine, session_id: str) -> SessionLease fails { ProtocolError } {
+    let idx_opt = std.Map.index_of_str_opt(e.sessions, session_id)
+    let idx = match idx_opt {
+        .Some(i) => i,
+        .None => {
+            fail .SessionError {
+                status: 404u16,
+                detail: "unknown Mcp-Session-Id '${session_id}'",
+            }
+        },
+    }
+    let ver_str: str = ""
+    let seq: u64 = 0u64
+    let is_term: bool = false
+    std.Map.with_value_mut(mut e.sessions, idx) { mut rec =>
+        ver_str = proto_version_str(rec.version)
+        seq = rec.next_seq
+        is_term = rec.terminated
+    }
+    if is_term {
+        fail .SessionError {
+            status: 404u16,
+            detail: "session '${session_id}' has been terminated",
+        }
+    }
+    SessionLease {
+        session_id: session_id.clone(),
+        version: move ver_str,
+        next_seq: seq,
+        terminated: false,
+    }
+}
+
+pub fn McpHttpEngine.commit_lease_internal(mut e: McpHttpEngine, session_id: str, next_seq: u64, terminated: bool) {
+    match std.Map.index_of_str_opt(e.sessions, session_id) {
+        .Some(idx) => {
+            std.Map.with_value_mut(mut e.sessions, idx) { mut rec =>
+                rec.next_seq = next_seq
+                if terminated {
+                    rec.terminated = true
+                }
+            }
+        },
+        .None => {},
+    }
+}
+
+pub fn McpHttpEngine.terminate_lease_internal(mut e: McpHttpEngine, session_id: str) {
+    let was_active: bool = false
+    match std.Map.index_of_str_opt(e.sessions, session_id) {
+        .Some(idx) => {
+            std.Map.with_value_mut(mut e.sessions, idx) { mut rec =>
+                if !rec.terminated {
+                    was_active = true
+                    rec.terminated = true
+                    rec.rate_timestamps_ms.clear()
+                    rec.sse_buffer = SseBuffer.new()
+                    rec.tasks.clear()
+                    rec.subscriptions.clear()
+                }
+            }
+        },
+        .None => {},
+    }
+    if was_active && e.active_session_count > 0u64 {
+        e.active_session_count = e.active_session_count - 1u64
+    }
+}
+
+priv fn check_and_record_rate_limit(
+    mut timestamps: Vec<u64>,
+    now_ms: u64,
+    max_requests: u64,
+    window_ms: u64,
+    units: u64,
+) -> Option<u64> {
+    if max_requests == 0u64 {
+        return .Some(if window_ms > 0u64 { window_ms } else { 1000u64 })
+    }
+    if window_ms > 0u64 {
+        let write_idx: u64 = 0u64
+        let n = timestamps.len()
+        for i in 0u64..n {
+            if timestamps[i].saturating_add(window_ms) > now_ms {
+                timestamps[write_idx] = timestamps[i]
+                write_idx = write_idx + 1u64
+            }
+        }
+        while timestamps.len() > write_idx {
+            try {
+                let _ = timestamps.pop()?
+            } catch {
+                std.NotFound { .. } => break
+            }
+        }
+    }
+    if timestamps.len().saturating_add(units) > max_requests {
+        let retry_ms: u64 = if window_ms == 0u64 {
+            1000u64
+        } else if timestamps.is_empty() {
+            window_ms
+        } else {
+            let oldest = timestamps[0u64]
+            let expires_at = oldest.saturating_add(window_ms)
+            if expires_at > now_ms {
+                expires_at.saturating_sub(now_ms)
+            } else {
+                1u64
+            }
+        }
+        return .Some(retry_ms)
+    }
+    for _u in 0u64..units {
+        timestamps.push(now_ms)
+    }
+    .None
+}
+
+priv fn retry_after_header(retry_ms: u64) -> Vec<HttpHeader> {
+    let secs = (retry_ms.saturating_add(999u64)) / 1000u64
+    let final_secs = if secs == 0u64 { 1u64 } else { secs }
+    let hdrs: Vec<HttpHeader> = Vec.new()
+    hdrs.push(HttpHeader { name: "Retry-After", value: "${final_secs}" })
+    hdrs
+}
+
+priv fn emit_session_notification_record(
+    mut rec: SessionRecord,
+    method: str,
+    params_json: str,
+    resource_uri: Option<str>,
+) -> u64 {
+    let matched = for i in 0u64..rec.subscriptions.len() {
+        if subscription_matches(rec.subscriptions[i], method, resource_uri) {
+            break true
+        }
+    } else {
+        false
+    }
+    if !matched {
+        return 0u64
+    }
+    let w = std.json.Writer.with_capacity(params_json.len().saturating_add(64u64))
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_str("method", method)
+    try {
+        w.field_raw("params", params_json)?
+    } catch {
+        std.json.Bad { .. } => w.field_null("params")
+    }
+    w.end_object()
+    let payload = w.finish()
+    let seq = rec.next_seq
+    rec.next_seq = rec.next_seq.saturating_add(1u64)
+    let _ = rec.sse_buffer.record(rec.session_id, seq, "message", payload)
+    1u64
+}
+
+pub fn McpHttpEngine.emit_notification(
+    mut e: McpHttpEngine,
+    session_id: str,
+    method: str,
+    params_json: str,
+    resource_uri: Option<str>,
+) -> u64 fails { ProtocolError } {
+    let pbytes = std.bytes.of_str(params_json)
+    validate_json_strict(pbytes.view_of())?
+    let idx = match std.Map.index_of_str_opt(e.sessions, session_id) {
+        .Some(i) => i,
+        .None => {
+            fail .SessionError {
+                status: 404u16,
+                detail: "unknown session '${session_id}'",
+            }
+        },
+    }
+    let is_term: bool = false
+    let queued: u64 = 0u64
+    std.Map.with_value_mut(mut e.sessions, idx) { mut rec =>
+        if rec.terminated {
+            is_term = true
+        } else {
+            queued = emit_session_notification_record(mut rec, method, params_json, resource_uri)
+        }
+    }
+    if is_term {
+        fail .SessionError {
+            status: 404u16,
+            detail: "session '${session_id}' is terminated",
+        }
+    }
+    queued
+}
+
+pub fn McpHttpEngine.advance_task(
+    mut e: McpHttpEngine,
+    session_id: str,
+    task_id: str,
+    next_status: str,
+    detail: Option<str>,
+) -> TaskRecord fails { ProtocolError } {
+    let idx = match std.Map.index_of_str_opt(e.sessions, session_id) {
+        .Some(i) => i,
+        .None => {
+            fail .SessionError {
+                status: 404u16,
+                detail: "unknown session '${session_id}'",
+            }
+        },
+    }
+    let is_term: bool = false
+    let found: bool = false
+    let trans_err: Option<(str, str)> = .None
+    let out_rec: Option<TaskRecord> = .None
+    std.Map.with_value_mut(mut e.sessions, idx) { mut rec =>
+        if rec.terminated {
+            is_term = true
+        } else {
+            for ti in 0u64..rec.tasks.len() {
+                if rec.tasks[ti].task_id == task_id {
+                    found = true
+                    let ok = try {
+                        transition_task_record(mut rec.tasks[ti], next_status, detail, rec.tasks[ti].last_updated_at_ms)?
+                        true
+                    } catch {
+                        ProtocolError.TaskTransitionError { from_status, to_status, .. } => {
+                            trans_err = .Some((from_status, to_status))
+                            false
+                        }
+                        ProtocolError.InvalidJson { .. }
+                        | ProtocolError.SchemaViolation { .. }
+                        | ProtocolError.HttpSecurityError { .. }
+                        | ProtocolError.SessionError { .. }
+                        | ProtocolError.RateLimitExceeded { .. }
+                        | ProtocolError.PayloadTooLarge { .. }
+                        | ProtocolError.Overflow { .. } => false
+                    }
+                    if ok {
+                        let task_wire = task_record_to_wire_json(rec.tasks[ti])
+                        let _ = emit_session_notification_record(
+                            mut rec,
+                            "notifications/tasks",
+                            task_wire,
+                            .None,
+                        )
+                        out_rec = .Some(rec.tasks[ti].clone())
+                    }
+                    break
+                }
+            }
+        }
+    }
+    if is_term {
+        fail .SessionError { status: 404u16, detail: "session '${session_id}' is terminated" }
+    }
+    match trans_err {
+        .Some((from_s, to_s)) => {
+            fail .TaskTransitionError {
+                task_id: task_id.clone(),
+                from_status: from_s,
+                to_status: to_s,
+            }
+        },
+        .None => {},
+    }
+    if !found {
+        fail .SessionError { status: 404u16, detail: "task '${task_id}' not found in session '${session_id}'" }
+    }
+    match out_rec {
+        .Some(r) => r,
+        .None => {
+            fail .SessionError { status: 500u16, detail: "internal task error" }
+        },
+    }
+}
+
+priv fn build_initialize_result(ver: McpProtoVersion) -> str {
+    let w = std.json.Writer.with_capacity(256u64)
+    w.begin_object()
+    w.field_str("protocolVersion", proto_version_str(ver))
+    w.key("capabilities")
+    w.begin_object()
+    w.key("tools")
+    w.begin_object()
+    w.field_bool("listChanged", true)
+    w.end_object()
+    w.key("prompts")
+    w.begin_object()
+    w.field_bool("listChanged", true)
+    w.end_object()
+    w.key("resources")
+    w.begin_object()
+    w.field_bool("subscribe", true)
+    w.field_bool("listChanged", true)
+    w.end_object()
+    if is_version_at_least_2025_11_25(ver) {
+        w.key("tasks")
+        w.begin_object()
+        w.key("list")
+        w.begin_object()
+        w.end_object()
+        w.key("cancel")
+        w.begin_object()
+        w.end_object()
+        w.key("requests")
+        w.begin_object()
+        w.key("tools")
+        w.begin_object()
+        w.key("call")
+        w.begin_object()
+        w.end_object()
+        w.end_object()
+        w.end_object()
+        w.end_object()
+    }
+    if is_version_2026_07_28(ver) {
+        w.key("extensions")
+        w.begin_object()
+        w.key("io.modelcontextprotocol/tasks")
+        w.begin_object()
+        w.end_object()
+        w.key("io.modelcontextprotocol/subscriptions")
+        w.begin_object()
+        w.end_object()
+        w.end_object()
+    }
+    w.end_object()
+    w.key("serverInfo")
+    w.begin_object()
+    w.field_str("name", "blood-mcp-http")
+    w.field_str("version", "0.1.0")
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_tools_list_result(tools: Vec<ToolDef>) -> str {
+    let w = std.json.Writer.with_capacity(512u64)
+    w.begin_object()
+    w.key("tools")
+    w.begin_array()
+    for i in 0u64..tools.len() {
+        let t = tools[i]
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.field_str("description", t.description)
+        try {
+            w.field_raw("inputSchema", t.input_schema_json)?
+        } catch {
+            std.json.Bad { .. } => w.field_null("inputSchema")
+        }
+        w.key("execution")
+        w.begin_object()
+        w.field_str("taskSupport", t.task_support)
+        w.end_object()
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv struct ToolsCallParams {
+    pub name: str,
+    pub arguments_raw: str,
+    pub has_task: bool,
+    pub auto_advance: bool,
+}
+
+priv fn extract_bool_field_or(obj_raw: str, field_name: str, fallback: bool) -> bool {
+    let b = std.bytes.of_str(obj_raw)
+    let src = b.view_of()
+    let cur = std.json.Cursor.new(src)
+    let obj = cur
+    loop {
+        let field_opt = try {
+            obj.next_field()?
+        } catch {
+            std.json.Bad { .. } => {
+                return fallback
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq(field_name) {
+                    return try {
+                        f.value.as_bool()?
+                    } catch {
+                        std.json.Bad { .. } => fallback
+                    }
+                } else {
+                    let fv = f.value
+                    try {
+                        fv.skip_value()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            return fallback
+                        }
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    fallback
+}
+
+priv fn parse_tools_call_params(params_raw_opt: Option<str>) -> ToolsCallParams fails { JsonRpcErr } {
+    let raw_p = match params_raw_opt {
+        .Some(s) => s,
+        .None => {
+            fail JsonRpcErr.InvalidParams { detail: "tools/call requires params object" }
+        },
+    }
+    let pb = std.bytes.of_str(raw_p)
+    let psrc = pb.view_of()
+    let cur = std.json.Cursor.new(psrc)
+    let pk = try {
+        cur.kind()?
+    } catch {
+        std.json.Bad { .. } => {
+            fail JsonRpcErr.InvalidParams { detail: "tools/call params must be an object" }
+        }
+    }
+    if pk != .Object {
+        fail JsonRpcErr.InvalidParams { detail: "tools/call params must be an object" }
+    }
+    let name_opt: Option<str> = .None
+    let args_raw: str = "{}"
+    let has_task: bool = false
+    let obj = cur
+    loop {
+        let field_opt = try {
+            obj.next_field()?
+        } catch {
+            std.json.Bad { .. } => {
+                fail JsonRpcErr.InvalidParams { detail: "invalid tools/call params" }
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("name") {
+                    let nk = try {
+                        f.value.kind()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid tool name" }
+                        }
+                    }
+                    if nk != .Str {
+                        fail JsonRpcErr.InvalidParams { detail: "tools/call params.name must be a string" }
+                    }
+                    let ns = try {
+                        f.value.as_str()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid tool name" }
+                        }
+                    }
+                    name_opt = .Some(move ns)
+                } else if f.key_eq("arguments") {
+                    let ak = try {
+                        f.value.kind()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid arguments" }
+                        }
+                    }
+                    if ak != .Object {
+                        fail JsonRpcErr.InvalidParams { detail: "tools/call params.arguments must be an object" }
+                    }
+                    let raw_a = try {
+                        f.value.raw()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid arguments" }
+                        }
+                    }
+                    args_raw = try {
+                        std.bytes.to_str(raw_a)?
+                    } catch {
+                        std.Malformed { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid UTF-8 arguments" }
+                        }
+                    }
+                } else if f.key_eq("task") {
+                    let tk = try {
+                        f.value.kind()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid task field" }
+                        }
+                    }
+                    if tk != .Object {
+                        fail JsonRpcErr.InvalidParams { detail: "tools/call params.task must be an object" }
+                    }
+                    has_task = true
+                    let fv = f.value
+                    try {
+                        fv.skip_value()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid task field" }
+                        }
+                    }
+                } else if f.key_eq("_meta") {
+                    let mk = try {
+                        f.value.kind()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid _meta field" }
+                        }
+                    }
+                    if mk == .Object {
+                        let mobj = f.value
+                        loop {
+                            let mfo = try {
+                                mobj.next_field()?
+                            } catch {
+                                std.json.Bad { .. } => {
+                                    fail JsonRpcErr.InvalidParams { detail: "invalid _meta field" }
+                                }
+                            }
+                            match mfo {
+                                .Some(mf) => {
+                                    if mf.key_eq("io.modelcontextprotocol/tasks") {
+                                        has_task = true
+                                    }
+                                    let mfv = mf.value
+                                    try {
+                                        mfv.skip_value()?
+                                    } catch {
+                                        std.json.Bad { .. } => {
+                                            fail JsonRpcErr.InvalidParams { detail: "invalid _meta value" }
+                                        }
+                                    }
+                                },
+                                .None => break,
+                            }
+                        }
+                    } else {
+                        let fv = f.value
+                        try {
+                            fv.skip_value()?
+                        } catch {
+                            std.json.Bad { .. } => {
+                                fail JsonRpcErr.InvalidParams { detail: "invalid _meta value" }
+                            }
+                        }
+                    }
+                } else {
+                    let fv = f.value
+                    try {
+                        fv.skip_value()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid tools/call field" }
+                        }
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    let tool_name = match name_opt {
+        .Some(n) => n,
+        .None => {
+            fail JsonRpcErr.InvalidParams { detail: "tools/call missing params.name" }
+        },
+    }
+    let auto_adv = extract_bool_field_or(args_raw, "auto_advance", true)
+    ToolsCallParams {
+        name: tool_name,
+        arguments_raw: args_raw,
+        has_task: has_task,
+        auto_advance: auto_adv,
+    }
+}
+
+priv fn extract_required_str_param(params_raw_opt: Option<str>, key_name: str) -> str fails { JsonRpcErr } {
+    let raw_p = match params_raw_opt {
+        .Some(s) => s,
+        .None => {
+            fail JsonRpcErr.InvalidParams { detail: "missing params object" }
+        },
+    }
+    let pb = std.bytes.of_str(raw_p)
+    let psrc = pb.view_of()
+    let cur = std.json.Cursor.new(psrc)
+    let pk = try {
+        cur.kind()?
+    } catch {
+        std.json.Bad { .. } => {
+            fail JsonRpcErr.InvalidParams { detail: "params must be an object" }
+        }
+    }
+    if pk != .Object {
+        fail JsonRpcErr.InvalidParams { detail: "params must be an object" }
+    }
+    let obj = cur
+    let found: Option<str> = .None
+    loop {
+        let field_opt = try {
+            obj.next_field()?
+        } catch {
+            std.json.Bad { .. } => {
+                fail JsonRpcErr.InvalidParams { detail: "invalid params" }
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq(key_name) {
+                    let vk = try {
+                        f.value.kind()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "${key_name} must be a string" }
+                        }
+                    }
+                    if vk != .Str {
+                        fail JsonRpcErr.InvalidParams { detail: "${key_name} must be a string" }
+                    }
+                    let vs = try {
+                        f.value.as_str()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "${key_name} must be a string" }
+                        }
+                    }
+                    if vs.len() == 0u64 {
+                        fail JsonRpcErr.InvalidParams { detail: "${key_name} must not be empty" }
+                    }
+                    found = .Some(move vs)
+                } else {
+                    let fv = f.value
+                    try {
+                        fv.skip_value()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid param value" }
+                        }
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    match found {
+        .Some(v) => v,
+        .None => {
+            fail JsonRpcErr.InvalidParams { detail: "missing required param '${key_name}'" }
+        },
+    }
+}
+
+priv struct TaskUpdateParams {
+    pub task_id: str,
+    pub input_raw: str,
+    pub complete: bool,
+}
+
+priv fn parse_tasks_update_params(params_raw_opt: Option<str>) -> TaskUpdateParams fails { JsonRpcErr } {
+    let raw_p = match params_raw_opt {
+        .Some(s) => s,
+        .None => {
+            fail JsonRpcErr.InvalidParams { detail: "tasks/update requires params object" }
+        },
+    }
+    let pb = std.bytes.of_str(raw_p)
+    let psrc = pb.view_of()
+    let cur = std.json.Cursor.new(psrc)
+    let pk = try {
+        cur.kind()?
+    } catch {
+        std.json.Bad { .. } => {
+            fail JsonRpcErr.InvalidParams { detail: "tasks/update params must be an object" }
+        }
+    }
+    if pk != .Object {
+        fail JsonRpcErr.InvalidParams { detail: "tasks/update params must be an object" }
+    }
+    let tid_opt: Option<str> = .None
+    let input_raw_opt: Option<str> = .None
+    let complete: bool = true
+    let obj = cur
+    loop {
+        let field_opt = try {
+            obj.next_field()?
+        } catch {
+            std.json.Bad { .. } => {
+                fail JsonRpcErr.InvalidParams { detail: "invalid tasks/update params" }
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("taskId") {
+                    let vk = try {
+                        f.value.kind()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "taskId must be a string" }
+                        }
+                    }
+                    if vk != .Str {
+                        fail JsonRpcErr.InvalidParams { detail: "taskId must be a string" }
+                    }
+                    let vs = try {
+                        f.value.as_str()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "taskId must be a string" }
+                        }
+                    }
+                    tid_opt = .Some(move vs)
+                } else if f.key_eq("input") {
+                    let r = try {
+                        f.value.raw()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid input payload" }
+                        }
+                    }
+                    let rs = try {
+                        std.bytes.to_str(r)?
+                    } catch {
+                        std.Malformed { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid UTF-8 input" }
+                        }
+                    }
+                    input_raw_opt = .Some(move rs)
+                } else if f.key_eq("complete") {
+                    complete = try {
+                        f.value.as_bool()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "complete must be a boolean" }
+                        }
+                    }
+                } else {
+                    let fv = f.value
+                    try {
+                        fv.skip_value()?
+                    } catch {
+                        std.json.Bad { .. } => {
+                            fail JsonRpcErr.InvalidParams { detail: "invalid tasks/update field" }
+                        }
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    let tid = match tid_opt {
+        .Some(v) => v,
+        .None => {
+            fail JsonRpcErr.InvalidParams { detail: "tasks/update missing params.taskId" }
+        },
+    }
+    let inp = match input_raw_opt {
+        .Some(v) => v,
+        .None => {
+            fail JsonRpcErr.InvalidParams { detail: "tasks/update missing params.input" }
+        },
+    }
+    TaskUpdateParams {
+        task_id: tid,
+        input_raw: inp,
+        complete: complete,
+    }
+}
+
+priv struct RpcDispatchOutcome {
+    pub response_json: Option<str>,
+    pub sse_events: Option<Vec<SseEvent>>,
+}
+
+priv fn dispatch_rpc_item_in_session(
+    tools: Vec<ToolDef>,
+    mut next_task_num: u64,
+    mut next_sub_num: u64,
+    mut scratch: std.bytes.Bytes,
+    mut rec: SessionRecord,
+    item: JsonRpcItem,
+    now_ms: u64,
+) -> RpcDispatchOutcome {
+    if item.is_notification || item.is_client_response {
+        return RpcDispatchOutcome {
+            response_json: .None,
+            sse_events: .None,
+        }
+    }
+    let id_raw = match item.id_raw {
+        .Some(s) => s.clone(),
+        .None => "null",
+    }
+    let method = item.method
+
+    if method == "ping" {
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, "{}")),
+            sse_events: .None,
+        }
+    }
+    if method == "prompts/list" {
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, "{\"prompts\":[]}")),
+            sse_events: .None,
+        }
+    }
+    if method == "resources/list" {
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, "{\"resources\":[]}")),
+            sse_events: .None,
+        }
+    }
+    if method == "tools/list" {
+        let res = build_tools_list_result(tools)
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, res)),
+            sse_events: .None,
+        }
+    }
+    if method == "tools/call" {
+        let parsed_res: Option<ToolsCallParams> = try {
+            Option<ToolsCallParams>.Some(parse_tools_call_params(item.params_raw)?)
+        } catch {
+            JsonRpcErr.InvalidParams { detail }
+            | JsonRpcErr.InvalidRequest { detail } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, detail)),
+                    sse_events: .None,
+                }
+            }
+            JsonRpcErr.Parse { detail, .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32700i64, detail)),
+                    sse_events: .None,
+                }
+            }
+            JsonRpcErr.TooLarge { .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32600i64, "payload too large")),
+                    sse_events: .None,
+                }
+            }
+        }
+        let tc = match parsed_res {
+            .Some(v) => v,
+            .None => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "invalid params")),
+                    sse_events: .None,
+                }
+            },
+        }
+        let tool_idx: Option<u64> = .None
+        for i in 0u64..tools.len() {
+            if tools[i].name == tc.name {
+                tool_idx = .Some(i)
+                break
+            }
+        }
+        let tidx = match tool_idx {
+            .Some(idx) => idx,
+            .None => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "unknown tool '${tc.name}'")),
+                    sse_events: .None,
+                }
+            },
+        }
+        let tool_name = tools[tidx].name
+        let tool_task_support = tools[tidx].task_support
+        if tool_task_support == "forbidden" && tc.has_task {
+            return RpcDispatchOutcome {
+                response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "tool '${tool_name}' forbids task execution")),
+                sse_events: .None,
+            }
+        }
+        if tool_task_support == "required" && !tc.has_task {
+            return RpcDispatchOutcome {
+                response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "tool '${tool_name}' requires task execution")),
+                sse_events: .None,
+            }
+        }
+        let schema_err: Option<str> = try {
+            validate_schema_prevalidated_str(tools[tidx].input_schema_json, tc.arguments_raw)?
+            .None
+        } catch {
+            ProtocolError.SchemaViolation { detail, path } => .Some("schema violation at ${path}: ${detail}")
+            ProtocolError.InvalidJson { detail, .. } => .Some(detail)
+            ProtocolError.HttpSecurityError { detail, .. }
+            | ProtocolError.SessionError { detail, .. }
+            | ProtocolError.Overflow { detail } => .Some(detail)
+            ProtocolError.TaskTransitionError { .. }
+            | ProtocolError.RateLimitExceeded { .. }
+            | ProtocolError.PayloadTooLarge { .. } => .Some("validation error")
+        }
+        match schema_err {
+            .Some(err_msg) => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, err_msg)),
+                    sse_events: .None,
+                }
+            },
+            .None => {},
+        }
+
+        if tc.has_task {
+            if rec.tasks.len() >= MAX_TASKS_PER_SESSION {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32002i64, "task capacity per session exceeded")),
+                    sse_events: .None,
+                }
+            }
+            let tid = "task-${rec.session_id}-${next_task_num}"
+            next_task_num = next_task_num.saturating_add(1u64)
+            let task_rec = TaskRecord {
+                task_id: tid,
+                session_id: rec.session_id.clone(),
+                status: "submitted",
+                status_message: .Some("Task submitted"),
+                poll_interval_ms: 250u64,
+                created_at_ms: now_ms,
+                last_updated_at_ms: now_ms,
+                input_prompt: .None,
+                input_schema_json: .None,
+                result_json: .None,
+                error_json: .None,
+            }
+            if tool_name == "approval_task" && tc.auto_advance {
+                let _adv_ok = try {
+                    transition_task_record(mut task_rec, "working", .Some("Preparing approval prompt"), now_ms)?
+                    transition_task_record(mut task_rec, "input_required", .Some("Approval input required"), now_ms)?
+                    true
+                } catch {
+                    ProtocolError.TaskTransitionError { .. }
+                    | ProtocolError.InvalidJson { .. }
+                    | ProtocolError.SchemaViolation { .. }
+                    | ProtocolError.HttpSecurityError { .. }
+                    | ProtocolError.SessionError { .. }
+                    | ProtocolError.RateLimitExceeded { .. }
+                    | ProtocolError.PayloadTooLarge { .. }
+                    | ProtocolError.Overflow { .. } => false
+                }
+                task_rec.input_prompt = .Some("Approval required for task")
+                task_rec.input_schema_json = .Some("{\"type\":\"object\",\"required\":[\"approved\",\"reason\"],\"additionalProperties\":false,\"properties\":{\"approved\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\",\"minLength\":3}}}")
+            } else if tool_name != "approval_task" {
+                let _adv_ok = try {
+                    transition_task_record(mut task_rec, "working", .Some("Executing tool"), now_ms)?
+                    transition_task_record(mut task_rec, "completed", .Some("Tool completed"), now_ms)?
+                    true
+                } catch {
+                    ProtocolError.TaskTransitionError { .. }
+                    | ProtocolError.InvalidJson { .. }
+                    | ProtocolError.SchemaViolation { .. }
+                    | ProtocolError.HttpSecurityError { .. }
+                    | ProtocolError.SessionError { .. }
+                    | ProtocolError.RateLimitExceeded { .. }
+                    | ProtocolError.PayloadTooLarge { .. }
+                    | ProtocolError.Overflow { .. } => false
+                }
+                scratch.clear()
+                scratch.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+                std.json.push_str(mut scratch, tc.arguments_raw)
+                scratch.push_str("}],\"structuredContent\":")
+                scratch.push_str(tc.arguments_raw)
+                scratch.push_str(",\"isError\":false}")
+                let res_json = try {
+                    scratch.to_str()?
+                } catch {
+                    std.Malformed { .. } => "{}"
+                }
+                task_rec.result_json = .Some(move res_json)
+            }
+            let task_wire = task_record_to_wire_json(task_rec)
+            rec.tasks.push(move task_rec)
+            let _ = emit_session_notification_record(mut rec, "notifications/tasks", task_wire, .None)
+            scratch.clear()
+            scratch.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+            scratch.push_str(if id_raw.len() > 0u64 { id_raw } else { "null" })
+            scratch.push_str(",\"result\":{\"task\":")
+            scratch.push_str(task_wire)
+            scratch.push_str("}}")
+            let body_s = try {
+                scratch.to_str()?
+            } catch {
+                std.Malformed { .. } => "{}"
+            }
+            return RpcDispatchOutcome {
+                response_json: .Some(move body_s),
+                sse_events: .None,
+            }
+        }
+
+        // Synchronous tool result formatted in a single scratch pass
+        scratch.clear()
+        scratch.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+        scratch.push_str(if id_raw.len() > 0u64 { id_raw } else { "null" })
+        scratch.push_str(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":")
+        std.json.push_str(mut scratch, tc.arguments_raw)
+        scratch.push_str("}],\"structuredContent\":")
+        scratch.push_str(tc.arguments_raw)
+        scratch.push_str(",\"isError\":false}}")
+        let sync_body = try {
+            scratch.to_str()?
+        } catch {
+            std.Malformed { .. } => "{}"
+        }
+        return RpcDispatchOutcome {
+            response_json: .Some(move sync_body),
+            sse_events: .None,
+        }
+    }
+
+    if method == "tasks/get" {
+        let tid = try {
+            extract_required_str_param(item.params_raw, "taskId")?
+        } catch {
+            JsonRpcErr.InvalidParams { detail }
+            | JsonRpcErr.InvalidRequest { detail }
+            | JsonRpcErr.Parse { detail, .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, detail)),
+                    sse_events: .None,
+                }
+            }
+            JsonRpcErr.TooLarge { .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "invalid taskId")),
+                    sse_events: .None,
+                }
+            }
+        }
+        for ti in 0u64..rec.tasks.len() {
+            if rec.tasks[ti].task_id == tid && rec.tasks[ti].session_id == rec.session_id {
+                let wire = task_record_to_wire_json(rec.tasks[ti])
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, wire)),
+                    sse_events: .None,
+                }
+            }
+        }
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "task '${tid}' not found in active session")),
+            sse_events: .None,
+        }
+    }
+
+    if method == "tasks/list" {
+        let wire = tasks_list_to_wire_json(rec.tasks)
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, wire)),
+            sse_events: .None,
+        }
+    }
+
+    if method == "tasks/cancel" {
+        let tid = try {
+            extract_required_str_param(item.params_raw, "taskId")?
+        } catch {
+            JsonRpcErr.InvalidParams { detail }
+            | JsonRpcErr.InvalidRequest { detail }
+            | JsonRpcErr.Parse { detail, .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, detail)),
+                    sse_events: .None,
+                }
+            }
+            JsonRpcErr.TooLarge { .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "invalid taskId")),
+                    sse_events: .None,
+                }
+            }
+        }
+        for ti in 0u64..rec.tasks.len() {
+            if rec.tasks[ti].task_id == tid && rec.tasks[ti].session_id == rec.session_id {
+                let trans_err: Option<str> = try {
+                    transition_task_record(mut rec.tasks[ti], "cancelled", .Some("Cancelled by client"), now_ms)?
+                    .None
+                } catch {
+                    ProtocolError.TaskTransitionError { from_status, to_status, .. } => {
+                        .Some("illegal task transition ${from_status} -> ${to_status}")
+                    }
+                    ProtocolError.InvalidJson { detail, .. }
+                    | ProtocolError.SchemaViolation { detail, .. }
+                    | ProtocolError.HttpSecurityError { detail, .. }
+                    | ProtocolError.SessionError { detail, .. }
+                    | ProtocolError.Overflow { detail } => .Some(detail)
+                    ProtocolError.RateLimitExceeded { .. }
+                    | ProtocolError.PayloadTooLarge { .. } => .Some("illegal task transition")
+                }
+                match trans_err {
+                    .Some(msg) => {
+                        return RpcDispatchOutcome {
+                            response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, msg)),
+                            sse_events: .None,
+                        }
+                    },
+                    .None => {
+                        let wire = task_record_to_wire_json(rec.tasks[ti])
+                        let _ = emit_session_notification_record(mut rec, "notifications/tasks", wire, .None)
+                        return RpcDispatchOutcome {
+                            response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, wire)),
+                            sse_events: .None,
+                        }
+                    },
+                }
+            }
+        }
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "task '${tid}' not found in active session")),
+            sse_events: .None,
+        }
+    }
+
+    if method == "tasks/update" {
+        let up_opt: Option<TaskUpdateParams> = try {
+            Option<TaskUpdateParams>.Some(parse_tasks_update_params(item.params_raw)?)
+        } catch {
+            JsonRpcErr.InvalidParams { detail }
+            | JsonRpcErr.InvalidRequest { detail }
+            | JsonRpcErr.Parse { detail, .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, detail)),
+                    sse_events: .None,
+                }
+            }
+            JsonRpcErr.TooLarge { .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "invalid tasks/update params")),
+                    sse_events: .None,
+                }
+            }
+        }
+        let up = match up_opt {
+            .Some(v) => v,
+            .None => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "invalid params")),
+                    sse_events: .None,
+                }
+            },
+        }
+        for ti in 0u64..rec.tasks.len() {
+            if rec.tasks[ti].task_id == up.task_id && rec.tasks[ti].session_id == rec.session_id {
+                if rec.tasks[ti].status != "input_required" {
+                    return RpcDispatchOutcome {
+                        response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "task '${up.task_id}' is in status '${rec.tasks[ti].status}', expected input_required")),
+                        sse_events: .None,
+                    }
+                }
+                match rec.tasks[ti].input_schema_json {
+                    .Some(schema_s) => {
+                        let s_err: Option<str> = try {
+                            validate_schema_prevalidated_str(schema_s, up.input_raw)?
+                            .None
+                        } catch {
+                            ProtocolError.SchemaViolation { detail, path } => .Some("schema violation at ${path}: ${detail}")
+                            ProtocolError.InvalidJson { detail, .. } => .Some(detail)
+                            ProtocolError.HttpSecurityError { detail, .. }
+                            | ProtocolError.SessionError { detail, .. }
+                            | ProtocolError.Overflow { detail } => .Some(detail)
+                            ProtocolError.TaskTransitionError { .. }
+                            | ProtocolError.RateLimitExceeded { .. }
+                            | ProtocolError.PayloadTooLarge { .. } => .Some("input schema validation failed")
+                        }
+                        match s_err {
+                            .Some(msg) => {
+                                return RpcDispatchOutcome {
+                                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, msg)),
+                                    sse_events: .None,
+                                }
+                            },
+                            .None => {},
+                        }
+                    },
+                    .None => {},
+                }
+                let _upd_ok = try {
+                    transition_task_record(mut rec.tasks[ti], "working", .Some("Processing submitted input"), now_ms)?
+                    if up.complete {
+                        transition_task_record(mut rec.tasks[ti], "completed", .Some("Completed"), now_ms)?
+                    }
+                    true
+                } catch {
+                    ProtocolError.TaskTransitionError { .. }
+                    | ProtocolError.InvalidJson { .. }
+                    | ProtocolError.SchemaViolation { .. }
+                    | ProtocolError.HttpSecurityError { .. }
+                    | ProtocolError.SessionError { .. }
+                    | ProtocolError.RateLimitExceeded { .. }
+                    | ProtocolError.PayloadTooLarge { .. }
+                    | ProtocolError.Overflow { .. } => false
+                }
+                if up.complete {
+                    scratch.clear()
+                    scratch.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+                    std.json.push_str(mut scratch, up.input_raw)
+                    scratch.push_str("}],\"structuredContent\":")
+                    scratch.push_str(up.input_raw)
+                    scratch.push_str(",\"isError\":false}")
+                    let res_json = try {
+                        scratch.to_str()?
+                    } catch {
+                        std.Malformed { .. } => "{}"
+                    }
+                    rec.tasks[ti].result_json = .Some(move res_json)
+                }
+                let wire = task_record_to_wire_json(rec.tasks[ti])
+                let _ = emit_session_notification_record(mut rec, "notifications/tasks", wire, .None)
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, wire)),
+                    sse_events: .None,
+                }
+            }
+        }
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "task '${up.task_id}' not found in active session")),
+            sse_events: .None,
+        }
+    }
+
+    if method == "tasks/result" {
+        if is_version_2026_07_28(rec.version) {
+            return RpcDispatchOutcome {
+                response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32601i64, "tasks/result is not supported in protocol version 2026-07-28")),
+                sse_events: .None,
+            }
+        }
+        let tid = try {
+            extract_required_str_param(item.params_raw, "taskId")?
+        } catch {
+            JsonRpcErr.InvalidParams { detail }
+            | JsonRpcErr.InvalidRequest { detail }
+            | JsonRpcErr.Parse { detail, .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, detail)),
+                    sse_events: .None,
+                }
+            }
+            JsonRpcErr.TooLarge { .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "invalid taskId")),
+                    sse_events: .None,
+                }
+            }
+        }
+        for ti in 0u64..rec.tasks.len() {
+            if rec.tasks[ti].task_id == tid && rec.tasks[ti].session_id == rec.session_id {
+                if rec.tasks[ti].status == "completed" {
+                    let res_str = match rec.tasks[ti].result_json {
+                        .Some(r) => r,
+                        .None => "{}",
+                    }
+                    return RpcDispatchOutcome {
+                        response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, res_str)),
+                        sse_events: .None,
+                    }
+                }
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "task '${tid}' is in status '${rec.tasks[ti].status}'")),
+                    sse_events: .None,
+                }
+            }
+        }
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "task '${tid}' not found in active session")),
+            sse_events: .None,
+        }
+    }
+
+    if method == "subscriptions/listen" {
+        if rec.subscriptions.len() >= MAX_SUBSCRIPTIONS_PER_SESSION {
+            return RpcDispatchOutcome {
+                response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32002i64, "subscription limit per session exceeded")),
+                sse_events: .None,
+            }
+        }
+        let sub_id = "sub-${rec.session_id}-${next_sub_num}"
+        next_sub_num = next_sub_num.saturating_add(1u64)
+        let sub_res: Option<SubscriptionRecord> = try {
+            Option<SubscriptionRecord>.Some(parse_listen_subscription(sub_id, rec.session_id, item.params_raw)?)
+        } catch {
+            ProtocolError.SchemaViolation { detail, path } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "schema violation at ${path}: ${detail}")),
+                    sse_events: .None,
+                }
+            }
+            ProtocolError.InvalidJson { detail, .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32700i64, detail)),
+                    sse_events: .None,
+                }
+            }
+            ProtocolError.HttpSecurityError { .. }
+            | ProtocolError.SessionError { .. }
+            | ProtocolError.TaskTransitionError { .. }
+            | ProtocolError.RateLimitExceeded { .. }
+            | ProtocolError.PayloadTooLarge { .. }
+            | ProtocolError.Overflow { .. } => .None
+        }
+        let sub = match sub_res {
+            .Some(s) => s,
+            .None => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "invalid subscription params")),
+                    sse_events: .None,
+                }
+            },
+        }
+        rec.subscriptions.push(move sub)
+
+        let resp_result = "{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":\"${sub_id}\"}}"
+        let resp_json = make_jsonrpc_result_body_into(mut scratch, id_raw, resp_result)
+        let ack_json = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"subscriptionId\":\"${sub_id}\",\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":\"${sub_id}\"}}}"
+
+        let seq1 = rec.next_seq
+        rec.next_seq = rec.next_seq.saturating_add(1u64)
+        let ev1 = rec.sse_buffer.record(rec.session_id, seq1, "message", resp_json)
+
+        let seq2 = rec.next_seq
+        rec.next_seq = rec.next_seq.saturating_add(1u64)
+        let ev2 = rec.sse_buffer.record(rec.session_id, seq2, "message", ack_json)
+
+        let events: Vec<SseEvent> = Vec.new()
+        events.push(move ev1)
+        events.push(move ev2)
+        return RpcDispatchOutcome {
+            response_json: .None,
+            sse_events: .Some(move events),
+        }
+    }
+
+    if method == "subscriptions/unsubscribe" {
+        let sub_id = try {
+            extract_required_str_param(item.params_raw, "subscriptionId")?
+        } catch {
+            JsonRpcErr.InvalidParams { detail }
+            | JsonRpcErr.InvalidRequest { detail }
+            | JsonRpcErr.Parse { detail, .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, detail)),
+                    sse_events: .None,
+                }
+            }
+            JsonRpcErr.TooLarge { .. } => {
+                return RpcDispatchOutcome {
+                    response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "invalid subscriptionId")),
+                    sse_events: .None,
+                }
+            }
+        }
+        let removed = for si in 0u64..rec.subscriptions.len() {
+            if rec.subscriptions[si].subscription_id == sub_id {
+                let _rem_ok = try {
+                    let _ = rec.subscriptions.remove(si)?
+                    true
+                } catch {
+                    std.NotFound { .. } => false
+                }
+                break true
+            }
+        } else {
+            false
+        }
+        if !removed {
+            return RpcDispatchOutcome {
+                response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32602i64, "subscription '${sub_id}' not found in active session")),
+                sse_events: .None,
+            }
+        }
+        return RpcDispatchOutcome {
+            response_json: .Some(make_jsonrpc_result_body_into(mut scratch, id_raw, "{\"unsubscribed\":true}")),
+            sse_events: .None,
+        }
+    }
+
+    RpcDispatchOutcome {
+        response_json: .Some(make_jsonrpc_error_body_into(mut scratch, .Some(id_raw), -32601i64, "method '${method}' not found")),
+        sse_events: .None,
+    }
+}
+
+pub fn McpHttpEngine.handle_http(mut e: McpHttpEngine, req: HttpRequest) -> HttpResponse {
+    let req_id = e.next_req_id
+    e.next_req_id = e.next_req_id.saturating_add(1u64)
+    let permit = issue_permit(req_id, req)
+
+    // Steps 1-7: HTTP Security & Transport Framing Checks
+    let sec_err: Option<(u16, str, str, Vec<HttpHeader>)> = try {
+        validate_http_security(req, e.config)?
+        .None
+    } catch {
+        ProtocolError.HttpSecurityError { status, code, detail } => {
+            let hdrs: Vec<HttpHeader> = Vec.new()
+            if status == 405u16 {
+                let allow_val = if e.config.allow_delete_session {
+                    "GET, POST, DELETE"
+                } else {
+                    "GET, POST"
+                }
+                hdrs.push(HttpHeader { name: "Allow", value: allow_val })
+            }
+            .Some((status, code, detail, move hdrs))
+        }
+        ProtocolError.PayloadTooLarge { size, limit } => {
+            .Some((413u16, "payload_too_large", "payload size ${size} exceeds limit ${limit}", Vec.new()))
+        }
+        ProtocolError.InvalidJson { detail, .. }
+        | ProtocolError.SchemaViolation { detail, .. }
+        | ProtocolError.SessionError { detail, .. }
+        | ProtocolError.Overflow { detail } => .Some((400u16, "bad_request", detail, Vec.new()))
+        ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. } => .Some((400u16, "bad_request", "HTTP security validation failed", Vec.new()))
+    }
+    match sec_err {
+        .Some((status, code, detail, hdrs)) => {
+            return finish_json_response(
+                move permit,
+                status,
+                .None,
+                .None,
+                make_http_error_body(code, detail),
+                hdrs,
+            )
+        },
+        .None => {},
+    }
+
+    // Extract Mcp-Session-Id header cleanly
+    let sess_hdr_res: Result<Option<str>, (u16, str)> = try {
+        .Ok(get_single_header_ci(req.headers, "mcp-session-id", 400u16)?)
+    } catch {
+        ProtocolError.HttpSecurityError { status, detail, .. } => .Err((status, detail))
+        ProtocolError.InvalidJson { detail, .. }
+        | ProtocolError.SchemaViolation { detail, .. }
+        | ProtocolError.SessionError { detail, .. }
+        | ProtocolError.Overflow { detail } => .Err((400u16, detail))
+        ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. } => .Err((400u16, "invalid Mcp-Session-Id header"))
+    }
+    let sess_hdr_opt = match sess_hdr_res {
+        .Ok(v) => v,
+        .Err((st, msg)) => {
+            return finish_json_response(
+                move permit,
+                st,
+                .None,
+                .None,
+                make_http_error_body("bad_session_header", msg),
+                Vec.new(),
+            )
+        },
+    }
+
+    // Handle GET /mcp (SSE stream / Last-Event-ID replay)
+    if req.method == "GET" {
+        let sid = match sess_hdr_opt {
+            .Some(s) => s,
+            .None => {
+                return finish_json_response(
+                    move permit,
+                    400u16,
+                    .None,
+                    .None,
+                    make_http_error_body("missing_session_id", "Mcp-Session-Id header is required"),
+                    Vec.new(),
+                )
+            },
+        }
+        let lease_res: Result<SessionLease, (u16, str)> = try {
+            .Ok(checkout_session_lease(mut e, sid)?)
+        } catch {
+            ProtocolError.SessionError { status, detail } => .Err((status, detail))
+            ProtocolError.HttpSecurityError { status, detail, .. } => .Err((status, detail))
+            ProtocolError.InvalidJson { detail, .. }
+            | ProtocolError.SchemaViolation { detail, .. }
+            | ProtocolError.Overflow { detail } => .Err((404u16, detail))
+            ProtocolError.TaskTransitionError { .. }
+            | ProtocolError.RateLimitExceeded { .. }
+            | ProtocolError.PayloadTooLarge { .. } => .Err((404u16, "session not found"))
+        }
+        let lease = match lease_res {
+            .Ok(l) => l,
+            .Err((st, msg)) => {
+                return finish_json_response(
+                    move permit,
+                    st,
+                    .None,
+                    .None,
+                    make_http_error_body("session_error", msg),
+                    Vec.new(),
+                )
+            },
+        }
+        let ver_str = SessionLease.proto_version(lease)
+        let sess_ver = match parse_proto_version(ver_str) {
+            .Some(v) => v,
+            .None => McpProtoVersion.V2025_11_25,
+        }
+        let pv_err: Option<(u16, str)> = try {
+            validate_protocol_version_header(req.headers, sess_ver)?
+            .None
+        } catch {
+            ProtocolError.HttpSecurityError { status, detail, .. } => .Some((status, detail))
+            ProtocolError.InvalidJson { detail, .. }
+            | ProtocolError.SchemaViolation { detail, .. }
+            | ProtocolError.SessionError { detail, .. }
+            | ProtocolError.Overflow { detail } => .Some((400u16, detail))
+            ProtocolError.TaskTransitionError { .. }
+            | ProtocolError.RateLimitExceeded { .. }
+            | ProtocolError.PayloadTooLarge { .. } => .Some((400u16, "invalid MCP-Protocol-Version header"))
+        }
+        match pv_err {
+            .Some((st, msg)) => {
+                let seq = SessionLease.seq(lease)
+                commit_session_lease(mut e, move lease, seq)
+                return finish_json_response(
+                    move permit,
+                    st,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_http_error_body("protocol_version_error", msg),
+                    Vec.new(),
+                )
+            },
+            .None => {},
+        }
+
+        let last_ev_res: Result<Option<str>, (u16, str)> = try {
+            .Ok(get_single_header_ci(req.headers, "last-event-id", 400u16)?)
+        } catch {
+            ProtocolError.HttpSecurityError { status, detail, .. } => .Err((status, detail))
+            ProtocolError.InvalidJson { detail, .. }
+            | ProtocolError.SchemaViolation { detail, .. }
+            | ProtocolError.SessionError { detail, .. }
+            | ProtocolError.Overflow { detail } => .Err((400u16, detail))
+            ProtocolError.TaskTransitionError { .. }
+            | ProtocolError.RateLimitExceeded { .. }
+            | ProtocolError.PayloadTooLarge { .. } => .Err((400u16, "invalid Last-Event-ID header"))
+        }
+        let last_ev_opt = match last_ev_res {
+            .Ok(v) => v,
+            .Err((st, msg)) => {
+                let seq = SessionLease.seq(lease)
+                commit_session_lease(mut e, move lease, seq)
+                return finish_json_response(
+                    move permit,
+                    st,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_http_error_body("invalid_last_event_id", msg),
+                    Vec.new(),
+                )
+            },
+        }
+
+        let idx = match std.Map.index_of_str_opt(e.sessions, sid) {
+            .Some(i) => i,
+            .None => {
+                let seq = SessionLease.seq(lease)
+                commit_session_lease(mut e, move lease, seq)
+                return finish_json_response(
+                    move permit,
+                    404u16,
+                    .None,
+                    .None,
+                    make_http_error_body("session_not_found", "unknown session"),
+                    Vec.new(),
+                )
+            },
+        }
+        let rl_retry: Option<u64> = .None
+        let replay_events: Vec<SseEvent> = Vec.new()
+        let replay_err: Option<str> = .None
+        let updated_seq: u64 = SessionLease.seq(lease)
+        let rl_max = e.config.rate_limit_max
+        let rl_win = e.config.rate_limit_window_ms
+        std.Map.with_value_mut(mut e.sessions, idx) { mut rec =>
+            rl_retry = check_and_record_rate_limit(
+                mut rec.rate_timestamps_ms,
+                req.now_ms,
+                rl_max,
+                rl_win,
+                1u64,
+            )
+            match rl_retry {
+                .Some(_) => {},
+                .None => {
+                    match last_ev_opt {
+                        .Some(lid) => {
+                            let ok = try {
+                                replay_events = rec.sse_buffer.replay_after(rec.session_id, lid)?
+                                true
+                            } catch {
+                                ProtocolError.HttpSecurityError { detail, .. }
+                                | ProtocolError.InvalidJson { detail, .. }
+                                | ProtocolError.SchemaViolation { detail, .. }
+                                | ProtocolError.SessionError { detail, .. }
+                                | ProtocolError.Overflow { detail } => {
+                                    replay_err = .Some(detail)
+                                    false
+                                }
+                                ProtocolError.TaskTransitionError { .. }
+                                | ProtocolError.RateLimitExceeded { .. }
+                                | ProtocolError.PayloadTooLarge { .. } => {
+                                    replay_err = .Some("invalid Last-Event-ID")
+                                    false
+                                }
+                            }
+                            let _ = ok
+                        },
+                        .None => {
+                            replay_events = rec.sse_buffer.all_events()
+                        },
+                    }
+                    updated_seq = rec.next_seq
+                },
+            }
+        }
+        commit_session_lease(mut e, move lease, updated_seq)
+        match rl_retry {
+            .Some(retry_ms) => {
+                return finish_json_response(
+                    move permit,
+                    429u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_http_error_body("rate_limit_exceeded", "rate limit exceeded"),
+                    retry_after_header(retry_ms),
+                )
+            },
+            .None => {},
+        }
+        match replay_err {
+            .Some(msg) => {
+                return finish_json_response(
+                    move permit,
+                    400u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_http_error_body("invalid_last_event_id", msg),
+                    Vec.new(),
+                )
+            },
+            .None => {},
+        }
+        return finish_sse_response_with_scratch(
+            move permit,
+            200u16,
+            .Some(sid),
+            .Some(ver_str),
+            replay_events,
+            Vec.new(),
+            mut e.scratch,
+        )
+    }
+
+    // Handle DELETE /mcp (Session Termination)
+    if req.method == "DELETE" {
+        let sid = match sess_hdr_opt {
+            .Some(s) => s,
+            .None => {
+                return finish_json_response(
+                    move permit,
+                    400u16,
+                    .None,
+                    .None,
+                    make_http_error_body("missing_session_id", "Mcp-Session-Id header is required"),
+                    Vec.new(),
+                )
+            },
+        }
+        let lease_res: Result<SessionLease, (u16, str)> = try {
+            .Ok(checkout_session_lease(mut e, sid)?)
+        } catch {
+            ProtocolError.SessionError { status, detail } => .Err((status, detail))
+            ProtocolError.HttpSecurityError { status, detail, .. } => .Err((status, detail))
+            ProtocolError.InvalidJson { detail, .. }
+            | ProtocolError.SchemaViolation { detail, .. }
+            | ProtocolError.Overflow { detail } => .Err((404u16, detail))
+            ProtocolError.TaskTransitionError { .. }
+            | ProtocolError.RateLimitExceeded { .. }
+            | ProtocolError.PayloadTooLarge { .. } => .Err((404u16, "session not found"))
+        }
+        let lease = match lease_res {
+            .Ok(l) => l,
+            .Err((st, msg)) => {
+                return finish_json_response(
+                    move permit,
+                    st,
+                    .None,
+                    .None,
+                    make_http_error_body("session_error", msg),
+                    Vec.new(),
+                )
+            },
+        }
+        let ver_str = SessionLease.proto_version(lease)
+        let sess_ver = match parse_proto_version(ver_str) {
+            .Some(v) => v,
+            .None => McpProtoVersion.V2025_11_25,
+        }
+        let pv_err: Option<(u16, str)> = try {
+            validate_protocol_version_header(req.headers, sess_ver)?
+            .None
+        } catch {
+            ProtocolError.HttpSecurityError { status, detail, .. } => .Some((status, detail))
+            ProtocolError.InvalidJson { detail, .. }
+            | ProtocolError.SchemaViolation { detail, .. }
+            | ProtocolError.SessionError { detail, .. }
+            | ProtocolError.Overflow { detail } => .Some((400u16, detail))
+            ProtocolError.TaskTransitionError { .. }
+            | ProtocolError.RateLimitExceeded { .. }
+            | ProtocolError.PayloadTooLarge { .. } => .Some((400u16, "invalid MCP-Protocol-Version header"))
+        }
+        match pv_err {
+            .Some((st, msg)) => {
+                let seq = SessionLease.seq(lease)
+                commit_session_lease(mut e, move lease, seq)
+                return finish_json_response(
+                    move permit,
+                    st,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_http_error_body("protocol_version_error", msg),
+                    Vec.new(),
+                )
+            },
+            .None => {},
+        }
+        terminate_session_lease(mut e, move lease)
+        return finish_empty_response(
+            move permit,
+            204u16,
+            .Some(sid),
+            .Some(ver_str),
+            Vec.new(),
+        )
+    }
+
+    // Handle POST /mcp
+    // First validate strict JSON & JSON-RPC structure before requiring Mcp-Session-Id
+    // so we can identify `initialize` cleanly (still checking session version for batching!)
+    let session_allows_batch: bool = match sess_hdr_opt {
+        .Some(sid) => {
+            match std.Map.get_view_str(e.sessions, sid) {
+                .Some(rec) => !rec.terminated && !is_version_at_least_2025_06_18(rec.version),
+                .None => false,
+            }
+        },
+        .None => false,
+    }
+
+    let body_bytes = std.bytes.of_str(req.body)
+    let rpc_res: Result<(bool, Vec<JsonRpcItem>), (u16, i64, str)> = try {
+        .Ok(parse_jsonrpc_payload(body_bytes.view_of(), e.config.max_payload_bytes, session_allows_batch)?)
+    } catch {
+        JsonRpcErr.TooLarge { size, limit } => .Err((413u16, -32600i64, "payload size ${size} exceeds limit ${limit}"))
+        JsonRpcErr.Parse { detail, .. } => .Err((400u16, -32700i64, detail))
+        JsonRpcErr.InvalidRequest { detail } => .Err((400u16, -32600i64, detail))
+        JsonRpcErr.InvalidParams { detail } => .Err((400u16, -32602i64, detail))
+    }
+    let (is_batch, items) = match rpc_res {
+        .Ok(v) => v,
+        .Err((st, code, msg)) => {
+            return finish_json_response(
+                move permit,
+                st,
+                .None,
+                .None,
+                make_jsonrpc_error_body(.None, code, msg),
+                Vec.new(),
+            )
+        },
+    }
+
+    // Check initialize (single non-batch request)
+    if !is_batch && items[0u64].method == "initialize" {
+        match sess_hdr_opt {
+            .Some(_) => {
+                return finish_json_response(
+                    move permit,
+                    400u16,
+                    .None,
+                    .None,
+                    make_jsonrpc_error_body(items[0u64].id_raw, -32600i64, "initialize must not carry Mcp-Session-Id"),
+                    Vec.new(),
+                )
+            },
+            .None => {},
+        }
+        if e.active_session_count >= MAX_SESSIONS {
+            return finish_json_response(
+                move permit,
+                429u16,
+                .None,
+                .None,
+                make_http_error_body("max_sessions_reached", "active session capacity (${MAX_SESSIONS}) exhausted"),
+                retry_after_header(1000u64),
+            )
+        }
+        let req_ver = match items[0u64].init_protocol_version {
+            .Some(v) => v,
+            .None => PROTO_2025_11_25,
+        }
+        let negotiated = negotiate_proto_version(req_ver)
+        let ver_str = proto_version_str(negotiated)
+        let new_sid = "mcp-sess-${e.next_session_num}"
+        e.next_session_num = e.next_session_num.saturating_add(1u64)
+
+        let timestamps: Vec<u64> = Vec.new()
+        timestamps.push(req.now_ms)
+        let rec = SessionRecord {
+            session_id: new_sid.clone(),
+            version: negotiated,
+            next_seq: 1u64,
+            terminated: false,
+            rate_timestamps_ms: move timestamps,
+            sse_buffer: SseBuffer.new(),
+            tasks: Vec.new(),
+            subscriptions: Vec.new(),
+        }
+        e.sessions.insert(new_sid.clone(), move rec)
+        e.active_session_count = e.active_session_count.saturating_add(1u64)
+
+        let id_raw = match items[0u64].id_raw {
+            .Some(s) => s,
+            .None => "null",
+        }
+        let init_res = build_initialize_result(negotiated)
+        return finish_json_response(
+            move permit,
+            200u16,
+            .Some(new_sid),
+            .Some(ver_str),
+            make_jsonrpc_result_body(id_raw, init_res),
+            Vec.new(),
+        )
+    }
+
+    // Non-initialize POST: require valid active Mcp-Session-Id & MCP-Protocol-Version
+    let sid = match sess_hdr_opt {
+        .Some(s) => s,
+        .None => {
+            return finish_json_response(
+                move permit,
+                400u16,
+                .None,
+                .None,
+                make_http_error_body("missing_session_id", "Mcp-Session-Id header is required"),
+                Vec.new(),
+            )
+        },
+    }
+    let lease_res: Result<SessionLease, (u16, str)> = try {
+        .Ok(checkout_session_lease(mut e, sid)?)
+    } catch {
+        ProtocolError.SessionError { status, detail } => .Err((status, detail))
+        _ => .Err((404u16, "session not found"))
+    }
+    let lease = match lease_res {
+        .Ok(l) => l,
+        .Err((st, msg)) => {
+            return finish_json_response(
+                move permit,
+                st,
+                .None,
+                .None,
+                make_http_error_body("session_error", msg),
+                Vec.new(),
+            )
+        },
+    }
+    let ver_str = SessionLease.proto_version(lease)
+    let sess_ver = match parse_proto_version(ver_str) {
+        .Some(v) => v,
+        .None => McpProtoVersion.V2025_11_25,
+    }
+    let pv_err: Option<(u16, str)> = try {
+        validate_protocol_version_header(req.headers, sess_ver)?
+        .None
+    } catch {
+        ProtocolError.HttpSecurityError { status, detail, .. } => .Some((status, detail))
+        ProtocolError.InvalidJson { detail, .. }
+        | ProtocolError.SchemaViolation { detail, .. }
+        | ProtocolError.SessionError { detail, .. }
+        | ProtocolError.Overflow { detail } => .Some((400u16, detail))
+        ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. } => .Some((400u16, "invalid MCP-Protocol-Version header"))
+    }
+    match pv_err {
+        .Some((st, msg)) => {
+            let seq = SessionLease.seq(lease)
+            commit_session_lease(mut e, move lease, seq)
+            return finish_json_response(
+                move permit,
+                st,
+                .Some(sid),
+                .Some(ver_str),
+                make_http_error_body("protocol_version_error", msg),
+                Vec.new(),
+            )
+        },
+        .None => {},
+    }
+
+    // In-place atomic mutation + dispatch via Map.with_value_mut (avoids remove + re-insert)
+    let sess_idx = match std.Map.index_of_str_opt(e.sessions, sid) {
+        .Some(i) => i,
+        .None => {
+            let seq = SessionLease.seq(lease)
+            commit_session_lease(mut e, move lease, seq)
+            return finish_json_response(
+                move permit,
+                404u16,
+                .None,
+                .None,
+                make_http_error_body_into(mut e.scratch, "session_not_found", "unknown session"),
+                Vec.new(),
+            )
+        },
+    }
+
+    let rl_retry: Option<u64> = .None
+    let updated_seq: u64 = SessionLease.seq(lease)
+    let rl_max = e.config.rate_limit_max
+    let rl_win = e.config.rate_limit_window_ms
+
+    if !is_batch {
+        // Check rate limit in-place without moving SessionRecord out of the Map
+        std.Map.with_value_mut(mut e.sessions, sess_idx) { mut rec =>
+            rl_retry = check_and_record_rate_limit(
+                mut rec.rate_timestamps_ms,
+                req.now_ms,
+                rl_max,
+                rl_win,
+                1u64,
+            )
+            updated_seq = rec.next_seq
+        }
+        match rl_retry {
+            .Some(retry_ms) => {
+                commit_session_lease(mut e, move lease, updated_seq)
+                return finish_json_response(
+                    move permit,
+                    429u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_http_error_body_into(mut e.scratch, "rate_limit_exceeded", "rate limit exceeded"),
+                    retry_after_header(retry_ms),
+                )
+            },
+            .None => {},
+        }
+
+        let item = items[0u64]
+        if item.is_notification || item.is_client_response {
+            commit_session_lease(mut e, move lease, updated_seq)
+            return finish_empty_response(
+                move permit,
+                202u16,
+                .Some(sid),
+                .Some(ver_str),
+                Vec.new(),
+            )
+        }
+
+        let id_raw = match item.id_raw {
+            .Some(s) => s.clone(),
+            .None => "null",
+        }
+        let method = item.method
+
+        if method == "ping" {
+            commit_session_lease(mut e, move lease, updated_seq)
+            return finish_json_response(
+                move permit,
+                200u16,
+                .Some(sid),
+                .Some(ver_str),
+                make_jsonrpc_result_body_into(mut e.scratch, id_raw, "{}"),
+                Vec.new(),
+            )
+        }
+        if method == "prompts/list" {
+            commit_session_lease(mut e, move lease, updated_seq)
+            return finish_json_response(
+                move permit,
+                200u16,
+                .Some(sid),
+                .Some(ver_str),
+                make_jsonrpc_result_body_into(mut e.scratch, id_raw, "{\"prompts\":[]}"),
+                Vec.new(),
+            )
+        }
+        if method == "resources/list" {
+            commit_session_lease(mut e, move lease, updated_seq)
+            return finish_json_response(
+                move permit,
+                200u16,
+                .Some(sid),
+                .Some(ver_str),
+                make_jsonrpc_result_body_into(mut e.scratch, id_raw, "{\"resources\":[]}"),
+                Vec.new(),
+            )
+        }
+        if method == "tools/list" {
+            commit_session_lease(mut e, move lease, updated_seq)
+            let res = build_tools_list_result(e.tools)
+            return finish_json_response(
+                move permit,
+                200u16,
+                .Some(sid),
+                .Some(ver_str),
+                make_jsonrpc_result_body_into(mut e.scratch, id_raw, res),
+                Vec.new(),
+            )
+        }
+        if method == "tools/call" {
+            let parsed_res: Option<ToolsCallParams> = try {
+                Option<ToolsCallParams>.Some(parse_tools_call_params(item.params_raw)?)
+            } catch {
+                JsonRpcErr.InvalidParams { detail }
+                | JsonRpcErr.InvalidRequest { detail } => {
+                    commit_session_lease(mut e, move lease, updated_seq)
+                    return finish_json_response(
+                        move permit,
+                        200u16,
+                        .Some(sid),
+                        .Some(ver_str),
+                        make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, detail),
+                        Vec.new(),
+                    )
+                }
+                JsonRpcErr.Parse { detail, .. } => {
+                    commit_session_lease(mut e, move lease, updated_seq)
+                    return finish_json_response(
+                        move permit,
+                        200u16,
+                        .Some(sid),
+                        .Some(ver_str),
+                        make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32700i64, detail),
+                        Vec.new(),
+                    )
+                }
+                JsonRpcErr.TooLarge { .. } => {
+                    commit_session_lease(mut e, move lease, updated_seq)
+                    return finish_json_response(
+                        move permit,
+                        200u16,
+                        .Some(sid),
+                        .Some(ver_str),
+                        make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32600i64, "payload too large"),
+                        Vec.new(),
+                    )
+                }
+            }
+            let tc = match parsed_res {
+                .Some(v) => v,
+                .None => {
+                    commit_session_lease(mut e, move lease, updated_seq)
+                    return finish_json_response(
+                        move permit,
+                        200u16,
+                        .Some(sid),
+                        .Some(ver_str),
+                        make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "invalid params"),
+                        Vec.new(),
+                    )
+                },
+            }
+            let tool_idx: Option<u64> = .None
+            for i in 0u64..e.tools.len() {
+                if e.tools[i].name == tc.name {
+                    tool_idx = .Some(i)
+                    break
+                }
+            }
+            let tidx = match tool_idx {
+                .Some(idx) => idx,
+                .None => {
+                    commit_session_lease(mut e, move lease, updated_seq)
+                    return finish_json_response(
+                        move permit,
+                        200u16,
+                        .Some(sid),
+                        .Some(ver_str),
+                        make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "unknown tool '${tc.name}'"),
+                        Vec.new(),
+                    )
+                },
+            }
+            let tool_name = e.tools[tidx].name
+            let tool_task_support = e.tools[tidx].task_support
+            if tool_task_support == "forbidden" && tc.has_task {
+                commit_session_lease(mut e, move lease, updated_seq)
+                return finish_json_response(
+                    move permit,
+                    200u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "tool '${tool_name}' forbids task execution"),
+                    Vec.new(),
+                )
+            }
+            if tool_task_support == "required" && !tc.has_task {
+                commit_session_lease(mut e, move lease, updated_seq)
+                return finish_json_response(
+                    move permit,
+                    200u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "tool '${tool_name}' requires task execution"),
+                    Vec.new(),
+                )
+            }
+            let schema_err: Option<str> = try {
+                validate_schema_prevalidated_str(e.tools[tidx].input_schema_json, tc.arguments_raw)?
+                .None
+            } catch {
+                ProtocolError.SchemaViolation { detail, path } => .Some("schema violation at ${path}: ${detail}")
+                ProtocolError.InvalidJson { detail, .. } => .Some(detail)
+                ProtocolError.HttpSecurityError { detail, .. }
+                | ProtocolError.SessionError { detail, .. }
+                | ProtocolError.Overflow { detail } => .Some(detail)
+                ProtocolError.TaskTransitionError { .. }
+                | ProtocolError.RateLimitExceeded { .. }
+                | ProtocolError.PayloadTooLarge { .. } => .Some("validation error")
+            }
+            match schema_err {
+                .Some(err_msg) => {
+                    commit_session_lease(mut e, move lease, updated_seq)
+                    return finish_json_response(
+                        move permit,
+                        200u16,
+                        .Some(sid),
+                        .Some(ver_str),
+                        make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, err_msg),
+                        Vec.new(),
+                    )
+                },
+                .None => {},
+            }
+
+            if !tc.has_task {
+                commit_session_lease(mut e, move lease, updated_seq)
+                e.scratch.clear()
+                e.scratch.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+                e.scratch.push_str(if id_raw.len() > 0u64 { id_raw } else { "null" })
+                e.scratch.push_str(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":")
+                std.json.push_str(mut e.scratch, tc.arguments_raw)
+                e.scratch.push_str("}],\"structuredContent\":")
+                e.scratch.push_str(tc.arguments_raw)
+                e.scratch.push_str(",\"isError\":false}}")
+                let sync_body = try {
+                    e.scratch.to_str()?
+                } catch {
+                    std.Malformed { .. } => "{}"
+                }
+                return finish_json_response(
+                    move permit,
+                    200u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    sync_body,
+                    Vec.new(),
+                )
+            }
+        }
+    }
+
+    // Mutating or batch path: atomic session update
+    let rec_opt = e.sessions.remove(sid.clone())
+    let rec = match rec_opt {
+        .Some(r) => r,
+        .None => {
+            commit_session_lease(mut e, move lease, updated_seq)
+            return finish_json_response(
+                move permit,
+                404u16,
+                .None,
+                .None,
+                make_http_error_body_into(mut e.scratch, "session_not_found", "unknown session"),
+                Vec.new(),
+            )
+        },
+    }
+
+    if is_batch {
+        rl_retry = check_and_record_rate_limit(
+            mut rec.rate_timestamps_ms,
+            req.now_ms,
+            rl_max,
+            rl_win,
+            items.len(),
+        )
+        match rl_retry {
+            .Some(retry_ms) => {
+                updated_seq = rec.next_seq
+                e.sessions.insert(sid.clone(), move rec)
+                commit_session_lease(mut e, move lease, updated_seq)
+                return finish_json_response(
+                    move permit,
+                    429u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    make_http_error_body_into(mut e.scratch, "rate_limit_exceeded", "rate limit exceeded"),
+                    retry_after_header(retry_ms),
+                )
+            },
+            .None => {},
+        }
+    }
+
+    let nt = e.next_task_num
+    let ns = e.next_sub_num
+    if !is_batch {
+        let outcome = dispatch_rpc_item_in_session(
+            e.tools,
+            mut nt,
+            mut ns,
+            mut e.scratch,
+            mut rec,
+            items[0u64],
+            req.now_ms,
+        )
+        updated_seq = rec.next_seq
+        e.next_task_num = nt
+        e.next_sub_num = ns
+        e.sessions.insert(sid.clone(), move rec)
+        commit_session_lease(mut e, move lease, updated_seq)
+
+        match outcome.sse_events {
+            .Some(evs) => {
+                return finish_sse_response_with_scratch(
+                    move permit,
+                    200u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    evs,
+                    Vec.new(),
+                    mut e.scratch,
+                )
+            },
+            .None => {},
+        }
+        match outcome.response_json {
+            .Some(body) => {
+                return finish_json_response(
+                    move permit,
+                    200u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    body,
+                    Vec.new(),
+                )
+            },
+            .None => {
+                return finish_empty_response(
+                    move permit,
+                    202u16,
+                    .Some(sid),
+                    .Some(ver_str),
+                    Vec.new(),
+                )
+            },
+        }
+    }
+
+    let batch_responses: Vec<str> = Vec.new()
+    for i in 0u64..items.len() {
+        let outcome = dispatch_rpc_item_in_session(
+            e.tools,
+            mut nt,
+            mut ns,
+            mut e.scratch,
+            mut rec,
+            items[i],
+            req.now_ms,
+        )
+        match outcome.response_json {
+            .Some(rjson) => batch_responses.push(move rjson),
+            .None => {
+                match outcome.sse_events {
+                    .Some(evs) => {
+                        if !evs.is_empty() {
+                            batch_responses.push(evs[0u64].data.clone())
+                        }
+                    },
+                    .None => {},
+                }
+            },
+        }
+    }
+    updated_seq = rec.next_seq
+    e.next_task_num = nt
+    e.next_sub_num = ns
+    e.sessions.insert(sid.clone(), move rec)
+    commit_session_lease(mut e, move lease, updated_seq)
+
+    if batch_responses.is_empty() {
+        return finish_empty_response(
+            move permit,
+            202u16,
+            .Some(sid),
+            .Some(ver_str),
+            Vec.new(),
+        )
+    }
+
+    e.scratch.clear()
+    e.scratch.push_byte(91u8)
+    for i in 0u64..batch_responses.len() {
+        if i > 0u64 {
+            e.scratch.push_byte(44u8)
+        }
+        e.scratch.push_str(batch_responses[i])
+    }
+    e.scratch.push_byte(93u8)
+    let batch_body = try {
+        e.scratch.to_str()?
+    } catch {
+        std.Malformed { .. } => "[]"
+    }
+    finish_json_response(
+        move permit,
+        200u16,
+        .Some(sid),
+        .Some(ver_str),
+        batch_body,
+        Vec.new(),
+    )
+}
+
+priv fn conf_headers(host: str, origin_opt: Option<str>, accept_opt: Option<str>, ct_opt: Option<str>, sid_opt: Option<str>, ver_opt: Option<str>) -> Vec<HttpHeader> {
+    let hdrs: Vec<HttpHeader> = Vec.new()
+    hdrs.push(HttpHeader { name: "Host", value: host.clone() })
+    match origin_opt {
+        .Some(o) => hdrs.push(HttpHeader { name: "Origin", value: o.clone() }),
+        .None => {},
+    }
+    match accept_opt {
+        .Some(a) => hdrs.push(HttpHeader { name: "Accept", value: a.clone() }),
+        .None => {},
+    }
+    match ct_opt {
+        .Some(c) => hdrs.push(HttpHeader { name: "Content-Type", value: c.clone() }),
+        .None => {},
+    }
+    match sid_opt {
+        .Some(s) => hdrs.push(HttpHeader { name: "Mcp-Session-Id", value: s.clone() }),
+        .None => {},
+    }
+    match ver_opt {
+        .Some(v) => hdrs.push(HttpHeader { name: "MCP-Protocol-Version", value: v.clone() }),
+        .None => {},
+    }
+    hdrs
+}
+
+priv fn push_conf(mut checks: Vec<ConformanceCheck>, name: str, ok: bool, detail: str) {
+    checks.push(ConformanceCheck {
+        name: name.clone(),
+        passed: ok,
+        detail: detail.clone(),
+    })
+}
+
+pub fn McpHttpEngine.run_self_conformance(now_ms: u64) -> ConformanceSummary {
+    let eng = McpHttpEngine.new(default_engine_config())
+    let checks: Vec<ConformanceCheck> = Vec.new()
+    let accept_post = "application/json, text/event-stream"
+
+    // 1. Wrong path -> 404
+    let r_404 = eng.handle_http(HttpRequest {
+        method: "GET",
+        path: "/wrong",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some("text/event-stream"), .None, .None, .None),
+        body: "",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "path_404", r_404.status == 404u16, "status=${r_404.status}")
+
+    // 2. PUT -> 405 + Allow
+    let r_405 = eng.handle_http(HttpRequest {
+        method: "PUT",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .None, .None, .None, .None),
+        body: "",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "method_405_allow", r_405.status == 405u16 && !r_405.headers.is_empty(), "status=${r_405.status}")
+
+    // 3. Evil Origin -> 403
+    let r_origin = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .Some("https://evil.example"), .Some(accept_post.clone()), .Some("application/json"), .None, .None),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "origin_403", r_origin.status == 403u16, "status=${r_origin.status}")
+
+    // 4. Bad Host -> 403
+    let r_host = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("evil.example:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .None, .None),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "host_403", r_host.status == 403u16, "status=${r_host.status}")
+
+    // 5. Missing Accept -> 406
+    let r_406 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some("application/json"), .Some("application/json"), .None, .None),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "accept_406", r_406.status == 406u16, "status=${r_406.status}")
+
+    // 6. Initialize 2026-07-28 session
+    let r_init = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .Some("http://127.0.0.1:8765"), .Some(accept_post.clone()), .Some("application/json"), .None, .None),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2026-07-28\"}}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    let sid = match r_init.session_id {
+        .Some(s) => s,
+        .None => "",
+    }
+    push_conf(mut checks, "initialize_2026_07_28", r_init.status == 200u16 && sid.len() > 0u64, "status=${r_init.status}, sid=${sid}")
+
+    // 7. Reject batch in 2026-07-28
+    let r_batch_26 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "[{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}]",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "reject_batch_2026_07_28", r_batch_26.status == 400u16, "status=${r_batch_26.status}")
+
+    // 8. Notification -> 202
+    let r_notif = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "notification_202", r_notif.status == 202u16, "status=${r_notif.status}")
+
+    // 9. Subscriptions/listen + filtered notification + Last-Event-ID replay
+    let r_sub = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"subscriptions/listen\",\"params\":{\"toolsListChanged\":true,\"includeTasks\":true}}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    let sub_ok = r_sub.status == 200u16 && r_sub.content_type == "text/event-stream" && r_sub.sse_events.len() == 2u64
+    push_conf(mut checks, "subscriptions_listen_sse", sub_ok, "status=${r_sub.status}, events=${r_sub.sse_events.len()}")
+
+    let q_ok = try {
+        let q1 = eng.emit_notification(sid, "notifications/tools/list_changed", "{}", .None)?
+        let q2 = eng.emit_notification(sid, "notifications/prompts/list_changed", "{}", .None)?
+        q1 == 1u64 && q2 == 0u64
+    } catch {
+        ProtocolError.InvalidJson { .. }
+        | ProtocolError.SchemaViolation { .. }
+        | ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => false
+    }
+    push_conf(mut checks, "filtered_notifications", q_ok, "filtered=${q_ok}")
+
+    // 10. Tasks lifecycle: approval_task -> input_required -> tasks/update -> completed -> illegal cancel
+    let r_task_call = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"approval_task\",\"arguments\":{\"action\":\"deploy\"},\"task\":{\"ttl\":5000}}}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    let task_id = "task-${sid}-1"
+    let task_call_ok = r_task_call.status == 200u16 && std.text.contains(r_task_call.body, "\"input_required\"")
+    push_conf(mut checks, "task_approval_input_required", task_call_ok, "status=${r_task_call.status}")
+
+    let r_task_upd = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tasks/update\",\"params\":{\"taskId\":\"${task_id}\",\"input\":{\"approved\":true,\"reason\":\"looks good\"}}}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "task_update_completed", r_task_upd.status == 200u16 && std.text.contains(r_task_upd.body, "\"completed\""), "status=${r_task_upd.status}")
+
+    let r_task_illegal = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tasks/cancel\",\"params\":{\"taskId\":\"${task_id}\"}}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "task_illegal_terminal_transition", r_task_illegal.status == 200u16 && std.text.contains(r_task_illegal.body, "-32602"), "body=${r_task_illegal.body}")
+
+    // 11. DELETE session -> 204, reuse -> 404
+    let r_del = eng.handle_http(HttpRequest {
+        method: "DELETE",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .None, .None, .Some(sid.clone()), .Some(PROTO_2026_07_28)),
+        body: "",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    let r_reuse = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .Some(sid), .Some(PROTO_2026_07_28)),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "delete_and_reuse_404", r_del.status == 204u16 && r_reuse.status == 404u16, "del=${r_del.status}, reuse=${r_reuse.status}")
+
+    // 12. 2025-03-26 batch allowed
+    let r_init_03 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post.clone()), .Some("application/json"), .None, .None),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    let sid_03 = match r_init_03.session_id {
+        .Some(s) => s,
+        .None => "",
+    }
+    let r_batch_03 = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: conf_headers("127.0.0.1:8765", .None, .Some(accept_post), .Some("application/json"), .Some(sid_03), .None),
+        body: "[{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]",
+        now_ms: now_ms,
+        remote_is_loopback: true,
+    })
+    push_conf(mut checks, "batch_2025_03_26_allowed", r_batch_03.status == 200u16 && std.text.starts_with(r_batch_03.body, "["), "status=${r_batch_03.status}")
+
+    let total = checks.len()
+    let failed: u64 = 0u64
+    for i in 0u64..total {
+        if !checks[i].passed {
+            failed = failed + 1u64
+        }
+    }
+    ConformanceSummary {
+        passed: failed == 0u64,
+        total: total,
+        failed: failed,
+        checks: move checks,
+    }
+}

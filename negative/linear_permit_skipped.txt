@@ -1,0 +1,7 @@
+namespace neg
+
+pub fn skipped_permit(req: core.HttpRequest) -> u64 {
+    let permit = core.issue_permit(1u64, req)
+    let seq = core.ResponsePermit.request_seq(permit)
+    seq
+}

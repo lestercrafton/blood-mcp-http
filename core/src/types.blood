@@ -1,0 +1,262 @@
+namespace core
+
+pub const SCHEMA_VERSION: str = "blood-mcp-http/v1"
+pub const MAX_PAYLOAD_BYTES: u64 = 1048576u64
+pub const DEFAULT_RATE_LIMIT_MAX: u64 = 60u64
+pub const DEFAULT_RATE_LIMIT_WINDOW_MS: u64 = 10000u64
+pub const MAX_SSE_HISTORY: u64 = 256u64
+pub const MAX_ALLOWED_TOOLS: u64 = 64u64
+pub const MAX_SESSIONS: u64 = 1024u64
+pub const MAX_TASKS_PER_SESSION: u64 = 256u64
+pub const MAX_SUBSCRIPTIONS_PER_SESSION: u64 = 64u64
+pub const MAX_SCHEMA_DEPTH: u64 = 128u64
+
+pub const PROTO_2025_03_26: str = "2025-03-26"
+pub const PROTO_2025_06_18: str = "2025-06-18"
+pub const PROTO_2025_11_25: str = "2025-11-25"
+pub const PROTO_2026_07_28: str = "2026-07-28"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum McpProtoVersion {
+    V2025_03_26,
+    V2025_06_18,
+    V2025_11_25,
+    V2026_07_28,
+}
+
+pub fn parse_proto_version(s: str) -> Option<McpProtoVersion> {
+    if s == PROTO_2025_03_26 {
+        .Some(McpProtoVersion.V2025_03_26)
+    } else if s == PROTO_2025_06_18 {
+        .Some(McpProtoVersion.V2025_06_18)
+    } else if s == PROTO_2025_11_25 {
+        .Some(McpProtoVersion.V2025_11_25)
+    } else if s == PROTO_2026_07_28 {
+        .Some(McpProtoVersion.V2026_07_28)
+    } else {
+        .None
+    }
+}
+
+pub fn proto_version_str(v: McpProtoVersion) -> str {
+    match v {
+        .V2025_03_26 => PROTO_2025_03_26,
+        .V2025_06_18 => PROTO_2025_06_18,
+        .V2025_11_25 => PROTO_2025_11_25,
+        .V2026_07_28 => PROTO_2026_07_28,
+    }
+}
+
+pub fn negotiate_proto_version(requested: str) -> McpProtoVersion {
+    match parse_proto_version(requested) {
+        .Some(v) => v,
+        .None => McpProtoVersion.V2025_11_25,
+    }
+}
+
+pub fn is_version_at_least_2025_06_18(v: McpProtoVersion) -> bool {
+    match v {
+        .V2025_03_26 => false,
+        .V2025_06_18 | .V2025_11_25 | .V2026_07_28 => true,
+    }
+}
+
+pub fn is_version_at_least_2025_11_25(v: McpProtoVersion) -> bool {
+    match v {
+        .V2025_03_26 | .V2025_06_18 => false,
+        .V2025_11_25 | .V2026_07_28 => true,
+    }
+}
+
+pub fn is_version_2026_07_28(v: McpProtoVersion) -> bool {
+    match v {
+        .V2026_07_28 => true,
+        _ => false,
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct HttpHeader {
+    pub name: str,
+    pub value: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct HttpRequest {
+    pub method: str,
+    pub path: str,
+    pub headers: Vec<HttpHeader>,
+    pub body: str,
+    pub now_ms: u64 = 0u64,
+    pub remote_is_loopback: bool = true,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SseEvent {
+    pub id: str,
+    pub event: str,
+    pub data: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<HttpHeader>,
+    pub content_type: str,
+    pub body: str,
+    pub sse_events: Vec<SseEvent>,
+    pub session_id: Option<str>,
+    pub protocol_version: Option<str>,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TaskStatus {
+    Submitted,
+    Working,
+    InputRequired,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+pub fn task_status_str(s: TaskStatus) -> str {
+    match s {
+        .Submitted => "submitted",
+        .Working => "working",
+        .InputRequired => "input_required",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+    }
+}
+
+pub fn parse_task_status(s: str) -> Option<TaskStatus> {
+    if s == "submitted" {
+        .Some(TaskStatus.Submitted)
+    } else if s == "working" {
+        .Some(TaskStatus.Working)
+    } else if s == "input_required" {
+        .Some(TaskStatus.InputRequired)
+    } else if s == "completed" {
+        .Some(TaskStatus.Completed)
+    } else if s == "failed" {
+        .Some(TaskStatus.Failed)
+    } else if s == "cancelled" {
+        .Some(TaskStatus.Cancelled)
+    } else {
+        .None
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TaskRecord {
+    pub task_id: str,
+    pub session_id: str,
+    pub status: str,
+    pub status_message: Option<str>,
+    pub poll_interval_ms: u64,
+    pub created_at_ms: u64,
+    pub last_updated_at_ms: u64,
+    pub input_prompt: Option<str>,
+    pub input_schema_json: Option<str>,
+    pub result_json: Option<str>,
+    pub error_json: Option<str>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SubscriptionRecord {
+    pub subscription_id: str,
+    pub session_id: str,
+    pub tools_list_changed: bool,
+    pub prompts_list_changed: bool,
+    pub resources_list_changed: bool,
+    pub resource_uris: Vec<str>,
+    pub include_tasks: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ToolDef {
+    pub name: str,
+    pub description: str,
+    pub input_schema_json: str,
+    pub task_support: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct EngineConfig {
+    pub allowed_origins: Vec<str>,
+    pub allowed_hosts: Vec<str>,
+    pub allow_delete_session: bool = true,
+    pub max_payload_bytes: u64 = 1048576u64,
+    pub rate_limit_max: u64 = 60u64,
+    pub rate_limit_window_ms: u64 = 10000u64,
+}
+
+pub fn default_engine_config() -> EngineConfig {
+    let origins: Vec<str> = Vec.new()
+    origins.push("http://127.0.0.1")
+    origins.push("http://localhost")
+    origins.push("http://[::1]")
+
+    let hosts: Vec<str> = Vec.new()
+    hosts.push("127.0.0.1")
+    hosts.push("localhost")
+    hosts.push("[::1]")
+
+    EngineConfig {
+        allowed_origins: move origins,
+        allowed_hosts: move hosts,
+        allow_delete_session: true,
+        max_payload_bytes: MAX_PAYLOAD_BYTES,
+        rate_limit_max: DEFAULT_RATE_LIMIT_MAX,
+        rate_limit_window_ms: DEFAULT_RATE_LIMIT_WINDOW_MS,
+    }
+}
+
+@derive(Eq, Show)
+pub enum ProtocolError {
+    InvalidJson { detail: str, offset: u64 },
+    SchemaViolation { detail: str, path: str },
+    HttpSecurityError { status: u16, code: str, detail: str },
+    SessionError { status: u16, detail: str },
+    TaskTransitionError { task_id: str, from_status: str, to_status: str },
+    RateLimitExceeded { retry_after_ms: u64 },
+    PayloadTooLarge { size: u64, limit: u64 },
+    Overflow { detail: str },
+}
+
+pub fn ProtocolError.message(e: ProtocolError) -> str {
+    match e {
+        .InvalidJson { detail, offset } => "invalid JSON at byte ${offset}: ${detail}",
+        .SchemaViolation { detail, path } => "schema violation at ${path}: ${detail}",
+        .HttpSecurityError { status, code, detail } => "HTTP ${status} (${code}): ${detail}",
+        .SessionError { status, detail } => "session error (${status}): ${detail}",
+        .TaskTransitionError { task_id, from_status, to_status } => "illegal task transition on ${task_id}: ${from_status} -> ${to_status}",
+        .RateLimitExceeded { retry_after_ms } => "rate limit exceeded; retry after ${retry_after_ms}ms",
+        .PayloadTooLarge { size, limit } => "payload size ${size} exceeds limit ${limit}",
+        .Overflow { detail } => "integer overflow: ${detail}",
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConformanceCheck {
+    pub name: str,
+    pub passed: bool,
+    pub detail: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ConformanceSummary {
+    pub passed: bool,
+    pub total: u64,
+    pub failed: u64,
+    pub checks: Vec<ConformanceCheck>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct JsonRpcCheckResult {
+    pub kind: str,
+    pub is_batch: bool,
+    pub is_notification: bool,
+    pub method: Option<str>,
+}

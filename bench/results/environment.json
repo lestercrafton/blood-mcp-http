@@ -1,0 +1,31 @@
+{
+  "timestamp_utc": "2026-12-28T06:23:23Z",
+  "hardware": "Apple M3 Max",
+  "arch": "arm64",
+  "cpus": 16,
+  "memory_bytes": 51539607552,
+  "memory_gib": 48.0,
+  "os": "macOS 15.8.2 (24H232)",
+  "runtimes": {
+    "blood": "blood 0.0.21 (#6a1e4800, store vintage #84dcf744)",
+    "python": "Python 3.13.1",
+    "node": "Node.js v25.4.0"
+  },
+  "warmup_items": 5,
+  "trials": 3,
+  "items_per_trial": 500,
+  "interleaved": true,
+  "fixture": "bench/fixtures/requests_500.jsonl",
+  "workload_sha256": "787b581d3fbefd7c5c7d159b04e0c621273ca1a145eafbd18d0b10a7b6772052",
+  "runners": [
+    "blood_session",
+    "blood_oneshot",
+    "blood_http_bridge",
+    "python_session",
+    "python_oneshot",
+    "python_http",
+    "node_session",
+    "node_oneshot",
+    "node_http"
+  ]
+}

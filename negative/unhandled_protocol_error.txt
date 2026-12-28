@@ -1,0 +1,5 @@
+namespace neg
+
+pub fn unhandled_validate(schema_json: str, instance_json: str) {
+    core.validate_schema_str(schema_json, instance_json)
+}

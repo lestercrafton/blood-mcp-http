@@ -1,0 +1,18 @@
+# Blood build/store artifacts
+.blood/
+*.wasm
+*.profdata
+cli/blood-mcp-http
+core/blood-mcp-http
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+*~
