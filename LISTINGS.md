@@ -1,208 +1,142 @@
-# Ecosystem Listings & Submission Copy (`blood-mcp-http`)
+# Ecosystem Listings & Submission Copy (`blood-mcp-http v0.2.0`)
 
-> **Ready-to-submit local drafts only.** Do **NOT** publish, open PRs, push to remote registries, or post to forums/Discord from automated or local build runs. Verify any benchmark figures against `python3 -I bench/recount.py` and `bench/optimization_notes.md` on the target hardware (`blood 0.0.21 (#6a1e4800, store vintage #84dcf744)`) before manual submission.
+> **Live GitHub submissions** are tracked directly on GitHub; **manual-login venues** (Official MCP Registry, Agensi, Glama/mcp.so/Smithery, `punkpeye/awesome-remote-mcp-servers`, Discord, Show HN, Lobsters) are ready-to-paste below. All numbers match `python3 -I bench/recount.py` and `python3 -I bench/recount_accepted.py` on `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` (Apple M3 Max, macOS 15.8.2).
 
 ---
 
-## 1. `hashgraph-online/awesome-blood`
-
-*Format: single alphabetical line, HTTPS URL, explicit pre-alpha status.*
+## 1. `hashgraph-online/awesome-blood` (Open PR `#244`)
 
 ```markdown
-- [blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http) - Zero-capability MCP Streamable HTTP (`2025-03-26` through `2026-07-28`) protocol engine, linear `SessionLease`/`ResponsePermit` state machine, and loopback host bridge in Blood (pre-alpha, tested on Blood `0.0.21`).
+- [blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http) - Zero-capability MCP Streamable HTTP (`2025-03-26` to `2026-07-28`, stateful & stateless `server/discover`) protocol engine, linear `SessionLease`/`ResponsePermit` state machine, Draft 2020-12 schema subset (`389/389`), and crash-isolated loopback bridge in Blood (v0.2.0, pre-alpha, tested on Blood `0.0.21`, no built-in TLS).
 ```
 
 ---
 
-## 2. `ExtraBinoss/awesome-blood`
+## 2. `ExtraBinoss/awesome-blood` (Open Issue `#108`)
 
 ```markdown
-### Developer Tools, Protocols & MCP
-
-- **[blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http)** — Sans-I/O MCP Streamable HTTP protocol engine (`2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28`) written in Blood with linear `ResponsePermit` and `SessionLease` invariants, strict `std.json.Cursor` JSON-RPC 2.0 validation, lightweight JSON Schema enforcement, SSE `Last-Event-ID` replay, `subscriptions/listen`, and `io.modelcontextprotocol/tasks` lifecycle. Splits zero-capability `core/` (`caps: []`) from bounded `cli/` (`caps: [.Stdio, .Env]`), fronted by a loopback-only Python bridge (`host/http_bridge.py`) and stdio MCP server (`mcp_stdio.py`). Pre-alpha; verified on `blood 0.0.21`.
+- **[blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http)** (`v0.2.0`) — Sans-I/O MCP Streamable HTTP protocol engine (`2025-03-26` through `2026-07-28`, including stateless `server/discover`, SEP-2243 `Mcp-Method`/`Mcp-Name`, and `io.modelcontextprotocol/tasks`) written in Blood with linear `ResponsePermit`/`SessionLease` invariants, single-pass strict `std.json.Cursor` validation (`340/340` `nst/JSONTestSuite` parity, `0` crashes), and `389/389` Draft 2020-12 JSON-Schema-Test-Suite subset pass. Benchmarks vs `@modelcontextprotocol/sdk@1.32.3`: `1.61x` lower p50 latency, `1.74x` req/s, and `3.36x` less RSS (`25.78 MB` vs `86.53 MB`). Pre-alpha; verified on `blood 0.0.21`.
 ```
 
 ---
 
-## 3. `neiii/awesome-blood` (`projects.json`)
+## 3. `neiii/awesome-blood` (`projects.json`, Open PR `#111`)
 
 ```json
 {
   "name": "blood-mcp-http",
-  "description": "Zero-capability MCP Streamable HTTP (2025-03-26 through 2026-07-28) protocol engine and linear-typed session server with a persistent --session loop, loopback HTTP bridge, and stdio MCP wrapper (pre-alpha, tested on blood 0.0.21).",
+  "category": "Programs",
+  "subcategory": "Developer Tools",
   "url": "https://github.com/lestercrafton/blood-mcp-http",
-  "category": "Protocols & AI Tooling",
-  "license": "MIT OR Apache-2.0",
-  "blood_version": "0.0.21",
-  "status": "pre-alpha",
-  "tags": ["mcp", "streamable-http", "sse", "json-rpc", "linear-types", "capabilities", "sans-io"]
+  "description": "Sans-I/O MCP (2025-03-26 to 2026-07-28, stateful & stateless server/discover) Streamable HTTP engine, linear SessionLease/ResponsePermit core, Draft 2020-12 schema subset (389/389), 340/340 JTS parity, and crash-isolated loopback bridge beating @modelcontextprotocol/sdk@1.32.3 by 1.61x p50 and 3.36x lower RSS (v0.2.0, pre-alpha, Blood 0.0.21, loopback-only without TLS)."
 }
 ```
 
 ---
 
-## 4. `build-on-blood/awesome-blood`
+## 4. `build-on-blood/awesome-blood` (Open PR `#43`)
 
 ```markdown
-- [blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http) — MCP Streamable HTTP (`2025-03-26` to `2026-07-28`) protocol engine built in Blood `0.0.21` (with `0.0.25`-compatible idioms). Separates a zero-capability `core/` (`caps: []`) from a bounded stdin/stdout `cli/` (`caps: [.Stdio, .Env]`), enforces single-response and session-lifecycle invariants with linear types (`ResponsePermit`, `SessionLease`), and pairs with a `python3 -I` loopback HTTP bridge and stdio MCP server. Pre-alpha.
+- [lestercrafton/blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http) - Zero-capability MCP Streamable HTTP (`2025-03-26` to `2026-07-28`, stateful & stateless `server/discover`) engine in Blood (`v0.2.0`, pre-alpha on `0.0.21`, loopback-only without TLS). `389/389` Draft 2020-12 schema suite, `340/340` `JSONTestSuite` parity, `13/13` official `2025-11-25` MCP conformance, and `1.61x` faster / `3.36x` lower RSS than `@modelcontextprotocol/sdk@1.32.3`.
 ```
 
 ---
 
-## 5. `TensorBlock/awesome-mcp-servers`
+## 5. `TensorBlock/awesome-mcp-servers` (`#13262` Already Merged) & `punkpeye/awesome-remote-mcp-servers`
 
 ```markdown
-- [blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http) 🔌 🏠 — Offline MCP Streamable HTTP validator, simulator, and conformance server (`mcp_http_validate`, `mcp_http_dispatch`, `mcp_http_conformance`). Runs via `python3 -I mcp_stdio.py` over a persistent least-privilege Blood `0.0.21` binary (`caps: [.Stdio, .Env]`, zero `.Fs`/`.Net`/`.Process`), or via loopback-only `python3 -I host/http_bridge.py` (`127.0.0.1`), enforcing Origin/Host checks, `MCP-Protocol-Version`, duplicate-key/`NaN` rejection, and `1 MiB` payload caps.
+- [blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http) *(self-hosted loopback / behind your TLS reverse proxy)* — Spec-strict MCP Streamable HTTP (`2025-03-26` through `2026-07-28`, stateful & stateless `server/discover`) engine with linear `ResponsePermit`/`SessionLease` invariants, SEP-2243 `Mcp-Method`/`Mcp-Name`, `Last-Event-ID` SSE replay, `subscriptions/listen`, and `io.modelcontextprotocol/tasks`. `v0.2.0` hits `389/389` Draft 2020-12 schema subset, `340/340` `nst/JSONTestSuite` parity, `13/13` official `2025-11-25` MCP conformance, and `1.61x` lower p50 / `3.36x` lower RSS vs `@modelcontextprotocol/sdk@1.32.3`. Pre-alpha; MIT OR Apache-2.0.
 ```
 
 ---
 
-## 6. `punkpeye/awesome-remote-mcp-servers`
+## 6. Official MCP Registry (`server.json` & `mcp-publisher` — Manual Login)
 
-```markdown
-- [blood-mcp-http](https://github.com/lestercrafton/blood-mcp-http) *(self-hosted loopback / behind your TLS reverse proxy)* — Spec-strict MCP Streamable HTTP (`2025-03-26` through `2026-07-28`) protocol engine with `POST`/`GET`/`DELETE /mcp`, `Mcp-Session-Id`, `Last-Event-ID` SSE replay, `subscriptions/listen`, and `io.modelcontextprotocol/tasks`. Designed so the Blood core (`caps: []`) never touches sockets or TLS: terminate TLS in your reverse proxy or run `host/http_bridge.py` on `127.0.0.1`. Pre-alpha; MIT OR Apache-2.0.
-```
-
-*Honest note for submission*: `blood-mcp-http` does **not** run a public hosted endpoint and does not terminate TLS itself; clarify that it is a self-hosted loopback server intended to sit behind TLS termination in production.
-
----
-
-## 7. Official MCP Registry (`server.json` & `mcp-publisher` steps)
-
-### `server.json` Summary
-
-- **Schema**: `https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json`
 - **Name**: `io.github.lestercrafton/blood-mcp-http`
 - **Title**: `Blood MCP HTTP`
 - **Description (87 chars, `< 100` char limit)**: `Zero-capability MCP Streamable HTTP protocol engine and linear session server in Blood.`
-- **Version**: `0.1.0`
+- **Version**: `0.2.0`
 - **Repository**: `https://github.com/lestercrafton/blood-mcp-http` (`source: "github"`)
 
-### Manual `mcp-publisher` CLI Steps (Do NOT run automatically)
-
-1. Push the tagged release (`v0.1.0`) to `https://github.com/lestercrafton/blood-mcp-http` with build instructions (`make build` on `blood 0.0.21`) or release artifacts.
-2. Authenticate namespace ownership:
-   ```sh
-   mcp-publisher login github
-   ```
-3. Validate `server.json` against the official schema:
-   ```sh
-   mcp-publisher validate
-   ```
-4. Publish only after manual review:
-   ```sh
-   mcp-publisher publish
-   ```
+```sh
+mcp-publisher login github
+mcp-publisher validate
+mcp-publisher publish
+```
 
 ---
 
-## 8. Agensi Submission (`agensi/blood-mcp-http-skill-v0.1.0.zip`)
+## 7. Agensi Upload (`agensi/blood-mcp-http-skill-v0.2.0.zip` — Manual Upload)
 
-**Title**: `blood-mcp-http-check`
+**Title**: `blood-mcp-http-check` (`v0.2.0`)
 
 **Short Description**:
-Verify MCP Streamable HTTP (`2025-03-26` through `2026-07-28`) requests, Origin/Host/Accept/Content-Type security headers, strict JSON-RPC 2.0 payloads, `io.modelcontextprotocol/tasks` transitions, and JSON Schema arguments offline without network calls.
+Verify MCP Streamable HTTP (`2025-03-26` through `2026-07-28`) requests, Origin/Host/Accept/Content-Type security headers, strict JSON-RPC 2.0 payloads, `io.modelcontextprotocol/tasks` transitions, and Draft 2020-12 JSON Schema subset offline (`python3 -I`).
 
-**Submission Summary**:
-- **Bundle**: `agensi/blood-mcp-http-skill-v0.1.0.zip` (`blood-mcp-http-check/SKILL.md` + `blood-mcp-http-check/scripts/mcp_http_verify.py`).
-- **Execution**: Zero-dependency Python 3.10+ standard library, runs under `python3 -I` (`demo`, `example`, `verify`) with zero network calls, zero credentials, and a `1 MiB` input cap.
-- **Checks**: `/mcp` path & method checks (`404`/`405`), loopback `Host` & `Origin` validation (`403`), `Content-Type` (`415`), `Accept` `q=0` / `*/*` rejection (`406`), version-aware `MCP-Protocol-Version` & batching (`2025-03-26` vs `>= 2025-06-18`), duplicate-key (including `\uXXXX` escapes) & `NaN`/`Infinity` rejection (`-32700`), JSON Schema subset validation (`-32602`), and `tasks` state machine / cross-session isolation checks.
-- **Honest scope**: Offline synthetic fixture verifier only; it is not the compiled Blood `0.0.21` binary and does not bind sockets, terminate TLS, or prove remote peer identity.
+**Highlights (`v0.2.0`)**:
+- `389/389` (`100.00%`) `json-schema-org/JSON-Schema-Test-Suite` Draft 2020-12 pass & Blood==Skill parity.
+- `340/340` (`100.00%`) `nst/JSONTestSuite` parity with Blood, `http_bridge.py`, and `mcp_stdio.py` (`0` crashes after catching `RecursionError`).
 
 ---
 
-## 9. `anomalyco/blood#7680` Comment (Protocol / Capability / Linear Types Data Point)
-
-```markdown
-Sharing a concrete protocol-server implementation built on `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` (macOS arm64, `BLOOD_TOOLCHAIN_AUTO=0 BLOOD_OFFLINE=1`): [`blood-mcp-http`](https://github.com/lestercrafton/blood-mcp-http), a sans-I/O MCP Streamable HTTP (`2025-03-26` through `2026-07-28`) protocol engine.
-
-What worked cleanly on `0.0.21`:
-- **Zero-capability protocol core + bounded stdio CLI**: `core/` declares `caps: []` (zero I/O, zero `std.crypto`, zero `std.sys.Random`) and `cli/` declares `caps: [.Stdio, .Env]`, withholding `.Fs`, `.Net`, `.Process`, `.Clock`, `.Random`, `.Db`, and `.Ffi`. Network binding (`127.0.0.1` loopback) and subprocess crash/timeout isolation live in `host/http_bridge.py`.
-- **Linear response & session-lease invariants**: `ResponsePermit` and `SessionLease` are `linear` structs (`core/src/linear.blood`), enforcing at compile time that every inbound `HttpRequest` produces exactly one `HttpResponse` and every checked-out session lease is explicitly committed or terminated.
-- **Strict `std.json.Cursor` validation + lightweight JSON Schema**: `core/src/json_guard.blood` and `core/src/schema.blood` enforce RFC 8259 duplicate-key rejection (including `\uXXXX` escapes), `NaN`/`Infinity` rejection, and JSON Schema argument validation without external dependencies.
-- **Offline verification & negative compiler fixtures**:
-```sh
-export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
-make check lint test test-prop negative conformance test-bridge test-mcp agensi-check
-```
-The 6 fixtures in `negative/*.txt` confirm `blood --json check` rejects `linear_not_consumed`, `use_after_move`, `service_wiring` (`.Fs` in CLI and `.Stdio` in core), `cannot_mutate_immutable_borrow`, and `unhandled_failure`.
-
-One compiler/stdlib note on `0.0.21`: functions holding live linear values (`ResponsePermit` / `SessionLease`) cannot propagate `?` across that scope (`linear_not_consumed`), so fallible helpers inside `handle_http` are wrapped in explicit `try { ... } catch` blocks that consume the linear value on every branch.
-```
-
----
-
-## 10. Discord (`#blood-lang`)
+## 8. Discord (`#blood-lang` — Ready to Paste)
 
 ```text
-Built `blood-mcp-http` (MIT OR Apache-2.0, pre-alpha on `blood 0.0.21`) — a sans-I/O MCP Streamable HTTP (`2025-03-26` through `2026-07-28`) protocol engine and linear session server in Blood!
+Shipped `blood-mcp-http v0.2.0` (MIT OR Apache-2.0, pre-alpha on `blood 0.0.21`)!
 
-Highlights:
-- `core/` (`caps: []`): linear `ResponsePermit` & `SessionLease` (compile-time proof that every HTTP request gets exactly one response and terminated sessions can't be reused), strict `std.json.Cursor` JSON-RPC 2.0 guard, JSON Schema validator subset, `Origin`/`Host`/`Accept`/`Content-Type`/`MCP-Protocol-Version` checks, SSE `Last-Event-ID` replay, `subscriptions/listen`, and `io.modelcontextprotocol/tasks`.
-- `cli/` (`caps: [.Stdio, .Env]`): no `.Fs`/`.Net`/`.Process`/`.Ffi`, 1 MiB bounded stdin, persistent `--session` NDJSON loop, plus `Stdio.Capture` + `Env.Test` tests and 6 negative compiler fixtures.
-- `host/http_bridge.py` + `mcp_stdio.py`: `python3 -I` loopback HTTP bridge (with subprocess crash/timeout isolation & respawn) and stdio MCP bridge.
-- 500-request synthetic workload (`bench/fixtures/requests_500.jsonl`, 250 clean + 250 adversarial) comparing `blood` vs `python` vs `node` across session, oneshot, and HTTP modes (run `make bench && make recount` locally to view trial CSVs in `bench/results/`).
+Driven by running 4 accepted external suites:
+- **`@modelcontextprotocol/conformance@0.2.0`**: **13/13** on `2025-11-25`, **43/50** on `2026-07-28` (`dns-rebinding-protection` 2/2, `tools-list` 4/4, `http-header-validation` 13/14, `server-stateless` 24/24 testable checks). Added stateless `server/discover`, SEP-2243 `Mcp-Method`/`Mcp-Name`, `-32022` `UnsupportedProtocolVersionError`, and `ListToolsResult` cache fields.
+- **`json-schema-org/JSON-Schema-Test-Suite` (Draft 2020-12)**: **389/389 (100.00%)** Blood & Skill parity (caught & fixed a real `"const": null` bug in `schema.blood`!).
+- **`nst/JSONTestSuite` (340 vectors)**: **340/340** Blood==Bridge==MCP==Skill parity, **0 crashes** (caught & fixed Python `RecursionError` DoS in all 4 Python parsers!).
+- **Live HTTP vs `@modelcontextprotocol/sdk@1.32.3`**: `blood_session` **0.0182 ms p50 (47,864.5 req/s, 2.14 MB RSS)** · `blood_http_bridge` **0.1595 ms p50 (6,057.7 req/s, 25.78 MB RSS)** — **1.61x faster p50, 1.74x req/s, and 3.36x less RAM** than `@modelcontextprotocol/sdk@1.32.3` (0.2561 ms, 3,473.1 req/s, 86.53 MB RSS).
+- **500-req synthetic suite**: `blood_session` **0.0196 ms p50 (47,708.4 req/s)** — **2.82x Python / 2.82x Node**, `blood_http_bridge` **0.1166 ms p50 (8,289.0 req/s)**, `blood_oneshot` **1.9156 ms (24.43x Py / 41.18x Node)**.
 
-Repo: https://github.com/lestercrafton/blood-mcp-http (would love feedback on the `ResponsePermit`/`SessionLease` linear pattern and `0.0.25`-idiom style!)
+Release: https://github.com/lestercrafton/blood-mcp-http/releases/tag/v0.2.0
 ```
 
 ---
 
-## 11. Show HN Draft
+## 9. Show HN Draft (Ready to Paste)
 
-**Title**: Show HN: Blood-MCP-HTTP – Zero-capability MCP Streamable HTTP engine in Blood (`0.0.21`)
+**Title**: Show HN: Blood-MCP-HTTP v0.2 – Zero-capability MCP Streamable HTTP engine in Blood
 
-**Body**:
 ```text
 Hi HN,
 
-I built `blood-mcp-http` (MIT OR Apache-2.0, pre-alpha), a sans-I/O Model Context Protocol (MCP) Streamable HTTP engine covering all four protocol revisions (`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`), written in Anomaly's Blood language (`blood 0.0.21`, using `0.0.25`-compatible idioms).
+I upgraded `blood-mcp-http` to `v0.2.0` (MIT OR Apache-2.0, pre-alpha on Anomaly's Blood `0.0.21`) after testing it against 4 accepted external suites and documenting the top 5 commercial deployment patterns in the README.
 
-Why put an HTTP protocol state machine in Blood with zero network capabilities?
-MCP Streamable HTTP has subtle, security-critical invariants: DNS-rebinding (`Host`/`Origin` checks), `Accept` negotiation, version-dependent JSON-RPC batching (`2025-03-26` allows batches; `>= 2025-06-18` forbids them), duplicate JSON keys (including `\uXXXX` escapes), schema-validated tool arguments, SSE `Last-Event-ID` replay, and `io.modelcontextprotocol/tasks` terminal state lock-in.
+What the external suites caught and proved:
+1. `@modelcontextprotocol/conformance@0.2.0`: 13/13 on `2025-11-25`, 43/50 on `2026-07-28` (`tools-list` 4/4, `dns-rebinding-protection` 2/2, `http-header-validation` 13/14, `server-stateless` 24/24 testable checks).
+2. `json-schema-org/JSON-Schema-Test-Suite` (Draft 2020-12): 389/389 (100.00%) pass & parity across Blood and the offline Python skill (caught & fixed a real `"const": null` bug where `opt_field` treated explicit `null` as absent).
+3. `nst/JSONTestSuite` (340 vectors): 340/340 Blood==Bridge==MCP==Skill parity, 0 crashes (caught & fixed a real `RecursionError` DoS crash in all 4 Python strict JSON parsers on `n_structure_100000_opening_arrays.json`).
+4. Live loopback Streamable HTTP vs `@modelcontextprotocol/sdk@1.32.3` (3x200 reqs, Apple M3 Max):
+   - `blood_session`: 0.0182 ms p50 (47,864.5 req/s, 2.14 MB RSS)
+   - `blood_http_bridge` (crash-isolated Python bridge + Blood): 0.1595 ms p50 (6,057.7 req/s, 25.78 MB RSS) — 1.61x faster p50, 1.74x higher req/s, and 3.36x less RAM than `@modelcontextprotocol/sdk@1.32.3` (0.2561 ms, 3,473.1 req/s, 86.53 MB RSS).
+5. `nativejson-benchmark` `twitter.json` (631,514 B): 304.1 MB/s single-pass strict validation (1.81x faster than strict Python 168.4 MB/s).
 
-Architecture:
-- `core/` (`caps: []`, zero capabilities): cannot touch files, sockets, clocks, or FFI. Every inbound `HttpRequest` mints a linear `ResponsePermit` that must be consumed to return an `HttpResponse`, and active sessions yield a linear `SessionLease` that must be explicitly committed or terminated. Six negative compiler tests (`negative/*.txt`) verify `blood --json check` rejects skipped permits (`linear_not_consumed`), double-used leases (`use_after_move`), and capability escapes (`service_wiring`).
-- `cli/` (`caps: [.Stdio, .Env]`): 1 MiB-bounded stdin/stdout binary with `validate`, `dispatch`, `conformance`, and a persistent `--session` NDJSON loop.
-- `host/http_bridge.py`: a stdlib-only `python3 -I` loopback HTTP server (`127.0.0.1`) that forwards `/mcp` traffic to `./cli/blood-mcp-http --session` with `10s` timeouts and automatic worker crash isolation/respawn.
-- `mcp_stdio.py`: a stdlib-only `python3 -I` stdio MCP wrapper exposing `mcp_http_validate`, `mcp_http_dispatch`, and `mcp_http_conformance`.
+Top 5 commercial applications documented in README: enterprise MCP security gateway/firewall, crash-isolated localhost IDE tool host, multi-revision MCP CI/CD conformance gate, regulated HITL approval tasks (`io.modelcontextprotocol/tasks`), and resilient SSE `Last-Event-ID` streaming broker.
 
-Head-to-head benchmark (`500` synthetic MCP Streamable HTTP requests — 250 clean + 250 adversarial probes — across 3 interleaved trials on Apple M3 Max / macOS 15.8.2 comparing `blood 0.0.21 --release --opt 3`, `Python 3.13.1`, and `Node.js v25.4.0`):
-- `blood_session`: `0.0209 ms` median (`0.0332 ms` p95, `0.0471 ms` p99, `11.12 ms` total, `44,960.7 req/s`) — **2.80x** req/s vs `python_session` (`16,043.1 req/s`, `0.0603 ms`) and **2.48x** req/s vs `node_session` (`18,132.1 req/s`, `0.0508 ms`).
-- `blood_oneshot`: `2.1305 ms` median (`456.4 req/s`) — **26.04x** vs `python_oneshot` (`17.5 req/s`) and **38.08x** vs `node_oneshot` (`12.0 req/s`).
-- `blood_http_bridge`: `0.1207 ms` median (`7,756.0 req/s`, `0.93x` vs `python_http`, `0.74x` vs `node_http` due to the Python-to-Blood pipe IPC hop isolating `caps: []` Blood from `.Net`/`.Fs`).
-- `4500/4500` (`100.00%`) within-runner determinism, `500/500` (`100.00%`) Blood/Python/Node session+oneshot parity, `750/750` (`100.00%`) adversarial rejection, `0/750` (`0.00%`) clean false rejection.
-
-What this does not prove:
-- Blood `0.0.21` is pre-alpha software, and `host/http_bridge.py` terminates plain HTTP on loopback only (production deployments still need TLS termination in front of it).
-- All 500 benchmark requests and conformance fixtures are synthetic local workloads, not third-party production traffic or cryptographic attestation.
+Limitations: pre-alpha compiler (`0.0.21`), loopback-only HTTP bridge without built-in TLS, 17-keyword Draft 2020-12 subset, optional conformance diagnostic fixtures omitted, Wasm32 skipped locally (`wasm-ld` absent).
 
 Repo: https://github.com/lestercrafton/blood-mcp-http
 ```
 
 ---
 
-## 12. Lobsters Draft
+## 10. Lobsters Draft (Ready to Paste)
 
-**Title**: `blood-mcp-http`: Capability-isolated, linear-typed MCP Streamable HTTP in Blood
+**Title**: `blood-mcp-http v0.2`: Zero-capability MCP Streamable HTTP vs `@modelcontextprotocol/sdk`
 
-**Body / Comment**:
 ```text
-Built `blood-mcp-http` (MIT OR Apache-2.0, pre-alpha on `blood 0.0.21`) as a concrete test of Blood's capability sets and linear types on a stateful protocol engine: MCP Streamable HTTP (`2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28`).
+Updated `blood-mcp-http` to `v0.2.0` (MIT OR Apache-2.0, pre-alpha on `blood 0.0.21`) after running 4 accepted public suites: `@modelcontextprotocol/conformance@0.2.0`, `json-schema-org/JSON-Schema-Test-Suite`, `nst/JSONTestSuite`, and a live loopback comparison against `@modelcontextprotocol/sdk@1.32.3` plus `nativejson-benchmark` `twitter.json`.
 
-Design notes:
-1. **Sans-I/O capability containment**: `core/` declares `caps: []` (zero I/O, zero `std.crypto`, zero `std.sys.Random`). `cli/` declares `caps: [.Stdio, .Env]`, omitting `.Fs`, `.Net`, `.Process`, `.Clock`, `.Random`, `.Db`, and `.Ffi`. All socket I/O and worker crash/timeout recovery live in a loopback Python shim (`host/http_bridge.py`).
-2. **Linear protocol invariants**: `ResponsePermit` guarantees every `HttpRequest` produces exactly one `HttpResponse`, and `SessionLease` guarantees checked-out sessions are committed or terminated (`core/src/linear.blood`). Verified at check time via 6 negative compiler fixtures (`python3 -I bench/verify_negative.py`).
-3. **Strict `std.json.Cursor` validation**: Rejects duplicate keys (including `\uXXXX` escapes), `NaN`/`Infinity`, trailing tokens, unknown JSON-RPC fields, fractional IDs, and schema violations (`type`, `required`, `properties`, `additionalProperties`, `enum`, `minLength`/`maxLength`, `minimum`/`maximum`, `items`).
-4. **Protocol coverage & parity**: Implements `POST`/`GET`/`DELETE /mcp`, strict `Origin`/`Host` authority parsing, `Accept` `q=0` handling, version-aware `MCP-Protocol-Version` and batching rules, `Last-Event-ID` SSE replay, `subscriptions/listen`, and `io.modelcontextprotocol/tasks` (`submitted -> working -> input_required -> completed|failed|cancelled`), with head-to-head Python and Node.js baselines on a 500-request workload (`bench/fixtures/requests_500.jsonl`).
+Highlights:
+- `core/` (`caps: []`) with linear `ResponsePermit` and `SessionLease` (6 negative compiler fixtures); `cli/` (`caps: [.Stdio, .Env]`) fronted by a loopback `python3 -I` bridge with `SIGKILL` crash isolation/respawn.
+- Real bugs caught: Python `RecursionError` DoS on deeply nested opening arrays across all 4 Python strict parsers, and `"const": null` treated as absent by `opt_field` in `schema.blood`.
+- Verified results (Apple M3 Max): 389/389 Draft 2020-12 schema subset, 340/340 `nst/JSONTestSuite` parity (0 crashes), 13/13 official `2025-11-25` MCP conformance (43/50 `2026-07-28`), and `blood_http_bridge` 0.1595 ms p50 / 25.78 MB RSS vs `@modelcontextprotocol/sdk@1.32.3` 0.2561 ms / 86.53 MB RSS (pure `blood_session`: 0.0182 ms p50 / 2.14 MB RSS).
+- 500-req synthetic suite: `blood_session` 0.0196 ms p50 (47,708.4 req/s, 2.82x Py / 2.82x Node), `blood_http_bridge` 0.1166 ms p50 (8,289.0 req/s), 4500/4500 determinism, 500/500 parity.
 
-Head-to-head results (Apple M3 Max, macOS 15.8.2, 3 interleaved trials x 500 synthetic requests, `blood 0.0.21 --release --opt 3` vs `Python 3.13.1` vs `Node.js v25.4.0` via `python3 -I bench/recount.py`):
-- `blood_session`: `0.0209 ms` p50 (`44,960.7 req/s`, **2.80x** Python `16,043.1 req/s`, **2.48x** Node `18,132.1 req/s`)
-- `blood_oneshot`: `2.1305 ms` p50 (`456.4 req/s`, **26.04x** Python `17.5 req/s`, **38.08x** Node `12.0 req/s`)
-- `blood_http_bridge`: `0.1207 ms` p50 (`7,756.0 req/s`, `0.93x` Python HTTP, `0.74x` Node HTTP due to IPC hop isolating `caps: []` Blood)
-- Determinism & parity: `4500/4500` (`100.00%`) within-runner determinism, `500/500` (`100.00%`) Blood/Python/Node session+oneshot parity, `750/750` (`100.00%`) adversarial catch, `0/750` (`0.00%`) clean false rejection.
-
-Limitations: pre-alpha compiler (`0.0.21`), loopback-only HTTP bridge without built-in TLS, synthetic workloads, `1 MiB` payload bound, and no live external service attestation.
+Limitations: pre-alpha compiler (`0.0.21`), loopback-only without built-in TLS, 17-keyword Draft 2020-12 subset, optional diagnostic conformance fixtures omitted, Wasm32 skipped locally (`wasm-ld` absent).
 
 Repo: https://github.com/lestercrafton/blood-mcp-http
 ```

@@ -29,18 +29,6 @@ priv fn is_json_integer(cur: std.json.Cursor, src: [u8], path: str) -> bool fail
     if k != .Number {
         return false
     }
-    let raw_num = try {
-        cur.raw()?
-    } catch {
-        b => {
-            fail map_schema_json_bad(b, src, path)
-        }
-    }
-    for i in 0u64..raw_num.len {
-        if raw_num[i] == 46u8 {
-            return false
-        }
-    }
     let ok_i64 = try {
         let _ = cur.as_i64()?
         true
@@ -558,7 +546,46 @@ pub fn validate_schema_cursor(
         .None => {},
     }
 
-    // 2. Check enum
+    // 2. Check enum and const (scan fields directly so explicit "const": null is NOT treated as absent)
+    let const_cur_opt: Option<std.json.Cursor> = .None
+    let s_scan = schema
+    loop {
+        let sf_opt = try {
+            s_scan.next_field()?
+        } catch {
+            b => {
+                fail map_schema_json_bad(b, schema_src, path)
+            }
+        }
+        match sf_opt {
+            .Some(sf) => {
+                if sf.key_eq("const") {
+                    const_cur_opt = .Some(sf.value)
+                    break
+                }
+                let sfv = sf.value
+                try {
+                    sfv.skip_value()?
+                } catch {
+                    b => {
+                        fail map_schema_json_bad(b, schema_src, path)
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    match const_cur_opt {
+        .Some(cc) => {
+            if !json_values_equal(instance, inst_src, cc, schema_src, 0u64, path)? {
+                fail .SchemaViolation {
+                    detail: "value does not match const",
+                    path: path.clone(),
+                }
+            }
+        },
+        .None => {},
+    }
     match enum_cur_opt {
         .Some(ec) => {
             let ek = try {
@@ -685,6 +712,20 @@ pub fn validate_schema_cursor(
                 fail map_schema_json_bad(b, schema_src, path)
             }
         }
+        let excl_min_opt = try {
+            schema.opt_f64("exclusiveMinimum")?
+        } catch {
+            b => {
+                fail map_schema_json_bad(b, schema_src, path)
+            }
+        }
+        let excl_max_opt = try {
+            schema.opt_f64("exclusiveMaximum")?
+        } catch {
+            b => {
+                fail map_schema_json_bad(b, schema_src, path)
+            }
+        }
         match min_num_opt {
             .Some(min_v) => {
                 if v < min_v {
@@ -707,6 +748,28 @@ pub fn validate_schema_cursor(
             },
             .None => {},
         }
+        match excl_min_opt {
+            .Some(emin_v) => {
+                if v <= emin_v {
+                    fail .SchemaViolation {
+                        detail: "number must be greater than exclusiveMinimum",
+                        path: path.clone(),
+                    }
+                }
+            },
+            .None => {},
+        }
+        match excl_max_opt {
+            .Some(emax_v) => {
+                if v >= emax_v {
+                    fail .SchemaViolation {
+                        detail: "number must be less than exclusiveMaximum",
+                        path: path.clone(),
+                    }
+                }
+            },
+            .None => {},
+        }
     }
 
     // 5. Array constraints
@@ -718,29 +781,116 @@ pub fn validate_schema_cursor(
                 fail map_schema_json_bad(b, schema_src, path)
             }
         }
-        match items_cur_opt {
-            .Some(items_schema) => {
-                let arr = instance
-                let idx: u64 = 0u64
-                loop {
-                    let elem_opt = try {
-                        arr.next_elem()?
-                    } catch {
-                        b => {
-                            fail map_schema_json_bad(b, inst_src, path)
-                        }
-                    }
-                    match elem_opt {
-                        .Some(elem) => {
+        let min_items_opt = try {
+            schema.opt_u64("minItems")?
+        } catch {
+            b => {
+                fail map_schema_json_bad(b, schema_src, path)
+            }
+        }
+        let max_items_opt = try {
+            schema.opt_u64("maxItems")?
+        } catch {
+            b => {
+                fail map_schema_json_bad(b, schema_src, path)
+            }
+        }
+        let unique_items_opt = try {
+            schema.opt_bool("uniqueItems")?
+        } catch {
+            b => {
+                fail map_schema_json_bad(b, schema_src, path)
+            }
+        }
+        let check_unique: bool = match unique_items_opt {
+            .Some(u) => u,
+            .None => false,
+        }
+        let elem_raws: Vec<str> = Vec.new()
+        let arr = instance
+        let idx: u64 = 0u64
+        loop {
+            let elem_opt = try {
+                arr.next_elem()?
+            } catch {
+                b => {
+                    fail map_schema_json_bad(b, inst_src, path)
+                }
+            }
+            match elem_opt {
+                .Some(elem) => {
+                    match items_cur_opt {
+                        .Some(items_schema) => {
                             let child_path = "${path}/${idx}"
                             validate_schema_cursor(items_schema, schema_src, elem, inst_src, child_path, depth + 1u64)?
-                            idx = idx + 1u64
                         },
-                        .None => break,
+                        .None => {},
+                    }
+                    if check_unique {
+                        let rv = try {
+                            elem.raw()?
+                        } catch {
+                            b => {
+                                fail map_schema_json_bad(b, inst_src, path)
+                            }
+                        }
+                        let rs = try {
+                            std.bytes.to_str(rv)?
+                        } catch {
+                            std.Malformed { .. } => {
+                                fail .SchemaViolation { detail: "invalid UTF-8", path: path.clone() }
+                            }
+                        }
+                        elem_raws.push(move rs)
+                    }
+                    idx = idx + 1u64
+                },
+                .None => break,
+            }
+        }
+        match min_items_opt {
+            .Some(mi) => {
+                if idx < mi {
+                    fail .SchemaViolation {
+                        detail: "array length ${idx} is less than minItems ${mi}",
+                        path: path.clone(),
                     }
                 }
             },
             .None => {},
+        }
+        match max_items_opt {
+            .Some(ma) => {
+                if idx > ma {
+                    fail .SchemaViolation {
+                        detail: "array length ${idx} exceeds maxItems ${ma}",
+                        path: path.clone(),
+                    }
+                }
+            },
+            .None => {},
+        }
+        if check_unique && elem_raws.len() > 1u64 {
+            // Use while loop to avoid Blood #4872 triangular for-loop miscompile
+            let ui: u64 = 0u64
+            let n_el = elem_raws.len()
+            while ui < n_el {
+                let uj: u64 = ui + 1u64
+                while uj < n_el {
+                    let ba = std.bytes.of_str(elem_raws[ui])
+                    let bb = std.bytes.of_str(elem_raws[uj])
+                    let va = ba.view_of()
+                    let vb = bb.view_of()
+                    if json_values_equal(std.json.Cursor.new(va), va, std.json.Cursor.new(vb), vb, 0u64, path)? {
+                        fail .SchemaViolation {
+                            detail: "array items must be unique",
+                            path: "${path}/${uj}",
+                        }
+                    }
+                    uj = uj + 1u64
+                }
+                ui = ui + 1u64
+            }
         }
     }
 
@@ -762,6 +912,20 @@ pub fn validate_schema_cursor(
         }
         let add_props_cur_opt = try {
             schema.opt_field("additionalProperties")?
+        } catch {
+            b => {
+                fail map_schema_json_bad(b, schema_src, path)
+            }
+        }
+        let min_props_opt = try {
+            schema.opt_u64("minProperties")?
+        } catch {
+            b => {
+                fail map_schema_json_bad(b, schema_src, path)
+            }
+        }
+        let max_props_opt = try {
+            schema.opt_u64("maxProperties")?
         } catch {
             b => {
                 fail map_schema_json_bad(b, schema_src, path)
@@ -802,6 +966,29 @@ pub fn validate_schema_cursor(
                 },
                 .None => break,
             }
+        }
+        let prop_count = present_keys.len()
+        match min_props_opt {
+            .Some(mp) => {
+                if prop_count < mp {
+                    fail .SchemaViolation {
+                        detail: "object property count ${prop_count} is less than minProperties ${mp}",
+                        path: path.clone(),
+                    }
+                }
+            },
+            .None => {},
+        }
+        match max_props_opt {
+            .Some(mxp) => {
+                if prop_count > mxp {
+                    fail .SchemaViolation {
+                        detail: "object property count ${prop_count} exceeds maxProperties ${mxp}",
+                        path: path.clone(),
+                    }
+                }
+            },
+            .None => {},
         }
 
         match required_cur_opt {

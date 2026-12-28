@@ -10,7 +10,7 @@ import re
 import sys
 from typing import Any
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SCHEMA_VERSION = "blood-mcp-http/v1"
 MAX_PAYLOAD_BYTES = 1_048_576
 DEFAULT_RATE_LIMIT_MAX = 60
@@ -20,6 +20,7 @@ MAX_SESSIONS = 1024
 MAX_TASKS_PER_SESSION = 256
 MAX_SUBSCRIPTIONS_PER_SESSION = 64
 MAX_SCHEMA_DEPTH = 128
+MAX_JSON_DEPTH = 128
 
 PROTO_2025_03_26 = "2025-03-26"
 PROTO_2025_06_18 = "2025-06-18"
@@ -100,13 +101,38 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _check_json_depth(value: Any, max_depth: int = MAX_JSON_DEPTH) -> None:
+    if not isinstance(value, (dict, list)):
+        return
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"JSON nesting depth exceeds {max_depth}")
+        if isinstance(cur, dict):
+            nxt = depth + 1
+            for child in cur.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, nxt))
+        else:
+            nxt = depth + 1
+            for child in cur:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, nxt))
+
+
 def parse_strict_json_str(text: str, max_bytes: int = MAX_PAYLOAD_BYTES) -> Any:
     raw_bytes = text.encode("utf-8")
     if len(raw_bytes) > max_bytes:
         raise ProtocolErr(413, "payload_too_large", f"payload size {len(raw_bytes)} exceeds limit {max_bytes}")
     if not text or not text.strip():
         raise ValueError("empty JSON input")
-    return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
+    try:
+        parsed = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
+    except RecursionError as exc:
+        raise ValueError(f"JSON nesting depth exceeds {MAX_JSON_DEPTH}") from exc
+    _check_json_depth(parsed, MAX_JSON_DEPTH)
+    return parsed
 
 
 def compact_json(obj: Any) -> str:
@@ -197,6 +223,10 @@ def validate_schema_obj(schema: Any, instance: Any, path: str = "", depth: int =
         else:
             raise SchemaErr("schema type must be a string or array of strings", path)
 
+    if "const" in schema:
+        if not _json_values_equal(instance, schema["const"]):
+            raise SchemaErr("value does not match const", path)
+
     if "enum" in schema:
         enum_vals = schema["enum"]
         if type(enum_vals) is not list:
@@ -220,12 +250,30 @@ def validate_schema_obj(schema: Any, instance: Any, path: str = "", depth: int =
             raise SchemaErr("number is less than minimum", path)
         if "maximum" in schema and instance > schema["maximum"]:
             raise SchemaErr("number exceeds maximum", path)
+        if "exclusiveMinimum" in schema and instance <= schema["exclusiveMinimum"]:
+            raise SchemaErr("number must be greater than exclusiveMinimum", path)
+        if "exclusiveMaximum" in schema and instance >= schema["exclusiveMaximum"]:
+            raise SchemaErr("number must be less than exclusiveMaximum", path)
 
-    if type(instance) is list and "items" in schema:
-        for idx, elem in enumerate(instance):
-            validate_schema_obj(schema["items"], elem, f"{path}/{idx}", depth + 1)
+    if type(instance) is list:
+        if "minItems" in schema and len(instance) < schema["minItems"]:
+            raise SchemaErr(f"array length {len(instance)} is less than minItems {schema['minItems']}", path)
+        if "maxItems" in schema and len(instance) > schema["maxItems"]:
+            raise SchemaErr(f"array length {len(instance)} exceeds maxItems {schema['maxItems']}", path)
+        if "items" in schema:
+            for idx, elem in enumerate(instance):
+                validate_schema_obj(schema["items"], elem, f"{path}/{idx}", depth + 1)
+        if schema.get("uniqueItems") is True:
+            for i in range(len(instance)):
+                for j in range(i + 1, len(instance)):
+                    if _json_values_equal(instance[i], instance[j]):
+                        raise SchemaErr("array items must be unique", f"{path}/{j}")
 
     if type(instance) is dict:
+        if "minProperties" in schema and len(instance) < schema["minProperties"]:
+            raise SchemaErr(f"object property count {len(instance)} is less than minProperties {schema['minProperties']}", path)
+        if "maxProperties" in schema and len(instance) > schema["maxProperties"]:
+            raise SchemaErr(f"object property count {len(instance)} exceeds maxProperties {schema['maxProperties']}", path)
         props = schema.get("properties")
         add_props = schema.get("additionalProperties")
         for k, v in instance.items():

@@ -518,10 +518,563 @@ priv fn build_initialize_result(ver: McpProtoVersion) -> str {
     w.key("serverInfo")
     w.begin_object()
     w.field_str("name", "blood-mcp-http")
-    w.field_str("version", "0.1.0")
+    w.field_str("version", "0.2.0")
     w.end_object()
     w.end_object()
     w.finish()
+}
+
+priv fn trim_ows_str(s: str) -> str {
+    let n = s.len()
+    let f: u64 = 0u64
+    let t: u64 = n
+    while f < t {
+        let b = s.byte(f)
+        if b == 32u8 || b == 9u8 {
+            f = f + 1u64
+        } else {
+            break
+        }
+    }
+    while t > f {
+        let b = s.byte(t - 1u64)
+        if b == 32u8 || b == 9u8 {
+            t = t - 1u64
+        } else {
+            break
+        }
+    }
+    if f == 0u64 && t == n {
+        s.clone()
+    } else {
+        s[f..t].clone()
+    }
+}
+
+priv struct StatelessMetaInfo {
+    pub has_meta: bool,
+    pub proto_ver: Option<str>,
+    pub has_client_caps: bool,
+    pub client_caps_is_obj: bool,
+    pub target_name: Option<str>,
+}
+
+priv fn extract_stateless_meta_and_name_inner(params_raw: str) -> StatelessMetaInfo fails { std.json.Bad } {
+    let pb = std.bytes.of_str(params_raw)
+    let pv = pb.view_of()
+    let cur = std.json.Cursor.new(pv)
+    if cur.kind()? != .Object {
+        return StatelessMetaInfo {
+            has_meta: false,
+            proto_ver: .None,
+            has_client_caps: false,
+            client_caps_is_obj: false,
+            target_name: .None,
+        }
+    }
+    let has_meta: bool = false
+    let proto_ver: Option<str> = .None
+    let has_client_caps: bool = false
+    let client_caps_is_obj: bool = false
+    let target_name: Option<str> = .None
+    let obj = cur
+    loop {
+        match obj.next_field()? {
+            .Some(f) => {
+                if f.key_eq("name") || f.key_eq("uri") {
+                    if f.value.kind()? == .Str {
+                        let ns = f.value.as_str()?
+                        if target_name.is_none() && ns.len() > 0u64 {
+                            target_name = .Some(move ns)
+                        }
+                    } else {
+                        let fv = f.value
+                        fv.skip_value()?
+                    }
+                } else if f.key_eq("_meta") {
+                    if f.value.kind()? == .Object {
+                        has_meta = true
+                        let mobj = f.value
+                        loop {
+                            match mobj.next_field()? {
+                                .Some(mf) => {
+                                    if mf.key_eq("io.modelcontextprotocol/protocolVersion") {
+                                        if mf.value.kind()? == .Str {
+                                            proto_ver = .Some(mf.value.as_str()?)
+                                        } else {
+                                            let mfv = mf.value
+                                            mfv.skip_value()?
+                                        }
+                                    } else if mf.key_eq("io.modelcontextprotocol/clientCapabilities") {
+                                        has_client_caps = true
+                                        client_caps_is_obj = mf.value.kind()? == .Object
+                                        let mfv = mf.value
+                                        mfv.skip_value()?
+                                    } else {
+                                        let mfv = mf.value
+                                        mfv.skip_value()?
+                                    }
+                                },
+                                .None => break,
+                            }
+                        }
+                    } else {
+                        let fv = f.value
+                        fv.skip_value()?
+                    }
+                } else {
+                    let fv = f.value
+                    fv.skip_value()?
+                }
+            },
+            .None => break,
+        }
+    }
+    StatelessMetaInfo {
+        has_meta: has_meta,
+        proto_ver: move proto_ver,
+        has_client_caps: has_client_caps,
+        client_caps_is_obj: client_caps_is_obj,
+        target_name: move target_name,
+    }
+}
+
+priv fn extract_stateless_meta_and_name(params_raw_opt: Option<str>) -> StatelessMetaInfo {
+    let empty = StatelessMetaInfo {
+        has_meta: false,
+        proto_ver: .None,
+        has_client_caps: false,
+        client_caps_is_obj: false,
+        target_name: .None,
+    }
+    let pr = match params_raw_opt {
+        .Some(s) => s,
+        .None => return empty,
+    }
+    try {
+        extract_stateless_meta_and_name_inner(pr)?
+    } catch {
+        std.json.Bad { .. } => empty
+    }
+}
+
+priv fn make_unsupported_version_error_body(id_raw: str, requested_ver: str) -> str {
+    let w = std.json.Writer.with_capacity(256u64)
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    try {
+        w.field_raw("id", id_raw)?
+    } catch {
+        std.json.Bad { .. } => w.field_null("id")
+    }
+    w.key("error")
+    w.begin_object()
+    w.field_i64("code", -32022i64)
+    w.field_str("message", "unsupported protocol version '${requested_ver}'")
+    w.key("data")
+    w.begin_object()
+    w.field_str("requested", requested_ver)
+    w.key("supported")
+    w.begin_array()
+    w.str(PROTO_2026_07_28)
+    w.str(PROTO_2025_11_25)
+    w.str(PROTO_2025_06_18)
+    w.str(PROTO_2025_03_26)
+    w.end_array()
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_stateless_discover_result() -> str {
+    let w = std.json.Writer.with_capacity(384u64)
+    w.begin_object()
+    w.key("supportedVersions")
+    w.begin_array()
+    w.str(PROTO_2026_07_28)
+    w.str(PROTO_2025_11_25)
+    w.str(PROTO_2025_06_18)
+    w.str(PROTO_2025_03_26)
+    w.end_array()
+    w.key("capabilities")
+    w.begin_object()
+    w.key("tools")
+    w.begin_object()
+    w.field_bool("listChanged", true)
+    w.end_object()
+    w.key("extensions")
+    w.begin_object()
+    w.key("io.modelcontextprotocol/tasks")
+    w.begin_object()
+    w.end_object()
+    w.key("io.modelcontextprotocol/subscriptions")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.key("_meta")
+    w.begin_object()
+    w.key("io.modelcontextprotocol/serverInfo")
+    w.begin_object()
+    w.field_str("name", "blood-mcp-http")
+    w.field_str("version", "0.2.0")
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn build_tools_list_result_with_meta(tools: Vec<ToolDef>) -> str {
+    let w = std.json.Writer.with_capacity(640u64)
+    w.begin_object()
+    w.key("tools")
+    w.begin_array()
+    for i in 0u64..tools.len() {
+        let t = tools[i]
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.field_str("description", t.description)
+        try {
+            w.field_raw("inputSchema", t.input_schema_json)?
+        } catch {
+            std.json.Bad { .. } => w.field_null("inputSchema")
+        }
+        w.key("execution")
+        w.begin_object()
+        w.field_str("taskSupport", t.task_support)
+        w.end_object()
+        w.end_object()
+    }
+    w.end_array()
+    w.field_str("resultType", "complete")
+    w.field_str("cacheScope", "public")
+    w.field_u64("ttlMs", 60000u64)
+    w.key("_meta")
+    w.begin_object()
+    w.key("io.modelcontextprotocol/serverInfo")
+    w.begin_object()
+    w.field_str("name", "blood-mcp-http")
+    w.field_str("version", "0.2.0")
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn handle_stateless_2026_07_28(
+    mut e: McpHttpEngine,
+    move permit: ResponsePermit,
+    req: HttpRequest,
+    item: JsonRpcItem,
+    hdr_proto_ver: str,
+) -> HttpResponse {
+    if item.is_notification || item.is_client_response {
+        return finish_empty_response(
+            move permit,
+            202u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            Vec.new(),
+        )
+    }
+    let id_raw = match item.id_raw {
+        .Some(s) => s.clone(),
+        .None => "null",
+    }
+    let method = item.method
+
+    // SEP-2243: Mcp-Method header check (case-sensitive after OWS trim)
+    let mcp_method_opt: Option<str> = try {
+        get_single_header_ci(req.headers, "mcp-method", 400u16)?
+    } catch {
+        ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.InvalidJson { .. }
+        | ProtocolError.SchemaViolation { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => .None
+    }
+    match mcp_method_opt {
+        .Some(mm_raw) => {
+            let mm = trim_ows_str(mm_raw)
+            if mm != method {
+                return finish_json_response(
+                    move permit,
+                    400u16,
+                    .None,
+                    .Some(PROTO_2026_07_28),
+                    make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32020i64, "HeaderMismatch: Mcp-Method '${mm}' does not match body method '${method}'"),
+                    Vec.new(),
+                )
+            }
+        },
+        .None => {
+            return finish_json_response(
+                move permit,
+                400u16,
+                .None,
+                .Some(PROTO_2026_07_28),
+                make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32020i64, "HeaderMismatch: missing required Mcp-Method header"),
+                Vec.new(),
+            )
+        },
+    }
+
+    let meta_info = extract_stateless_meta_and_name(item.params_raw)
+
+    // SEP-2243: Mcp-Name header check when params.name or params.uri is present
+    let mcp_name_opt: Option<str> = try {
+        get_single_header_ci(req.headers, "mcp-name", 400u16)?
+    } catch {
+        ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.InvalidJson { .. }
+        | ProtocolError.SchemaViolation { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => .None
+    }
+    match meta_info.target_name {
+        .Some(expected_name) => {
+            match mcp_name_opt {
+                .Some(mn_raw) => {
+                    let mn = trim_ows_str(mn_raw)
+                    if mn != expected_name {
+                        return finish_json_response(
+                            move permit,
+                            400u16,
+                            .None,
+                            .Some(PROTO_2026_07_28),
+                            make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32020i64, "HeaderMismatch: Mcp-Name '${mn}' does not match '${expected_name}'"),
+                            Vec.new(),
+                        )
+                    }
+                },
+                .None => {
+                    return finish_json_response(
+                        move permit,
+                        400u16,
+                        .None,
+                        .Some(PROTO_2026_07_28),
+                        make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32020i64, "HeaderMismatch: missing required Mcp-Name header"),
+                        Vec.new(),
+                    )
+                },
+            }
+        },
+        .None => {},
+    }
+
+    // SEP-2575: Validate _meta on stateless 2026-07-28 requests
+    if !meta_info.has_meta {
+        return finish_json_response(
+            move permit,
+            400u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "missing required params._meta"),
+            Vec.new(),
+        )
+    }
+    let meta_ver = match meta_info.proto_ver {
+        .Some(v) => v,
+        .None => {
+            return finish_json_response(
+                move permit,
+                400u16,
+                .None,
+                .Some(PROTO_2026_07_28),
+                make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "missing required params._meta['io.modelcontextprotocol/protocolVersion']"),
+                Vec.new(),
+            )
+        },
+    }
+    if !meta_info.has_client_caps || !meta_info.client_caps_is_obj {
+        return finish_json_response(
+            move permit,
+            400u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "missing required params._meta['io.modelcontextprotocol/clientCapabilities']"),
+            Vec.new(),
+        )
+    }
+
+    // Version header vs _meta consistency and support checks
+    let hdr_supported = parse_proto_version(hdr_proto_ver).is_some()
+    let meta_supported = parse_proto_version(meta_ver).is_some()
+    if !hdr_supported && hdr_proto_ver == meta_ver {
+        return finish_json_response(
+            move permit,
+            400u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            make_unsupported_version_error_body(id_raw, meta_ver),
+            Vec.new(),
+        )
+    }
+    if hdr_proto_ver != meta_ver {
+        return finish_json_response(
+            move permit,
+            400u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32020i64, "HeaderMismatch: MCP-Protocol-Version '${hdr_proto_ver}' does not match _meta protocolVersion '${meta_ver}'"),
+            Vec.new(),
+        )
+    }
+    if !meta_supported {
+        return finish_json_response(
+            move permit,
+            400u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            make_unsupported_version_error_body(id_raw, meta_ver),
+            Vec.new(),
+        )
+    }
+
+    if method == "server/discover" {
+        return finish_json_response(
+            move permit,
+            200u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            make_jsonrpc_result_body_into(mut e.scratch, id_raw, build_stateless_discover_result()),
+            Vec.new(),
+        )
+    }
+    if method == "tools/list" {
+        return finish_json_response(
+            move permit,
+            200u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            make_jsonrpc_result_body_into(mut e.scratch, id_raw, build_tools_list_result_with_meta(e.tools)),
+            Vec.new(),
+        )
+    }
+    if method == "tools/call" {
+        let tc = try {
+            parse_tools_call_params(item.params_raw)?
+        } catch {
+            JsonRpcErr.InvalidParams { detail }
+            | JsonRpcErr.InvalidRequest { detail }
+            | JsonRpcErr.Parse { detail, .. } => {
+                return finish_json_response(
+                    move permit,
+                    200u16,
+                    .None,
+                    .Some(PROTO_2026_07_28),
+                    make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, detail),
+                    Vec.new(),
+                )
+            }
+            JsonRpcErr.TooLarge { .. } => {
+                return finish_json_response(
+                    move permit,
+                    200u16,
+                    .None,
+                    .Some(PROTO_2026_07_28),
+                    make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "invalid tool params"),
+                    Vec.new(),
+                )
+            }
+        }
+        let tool_idx_opt: Option<u64> = for i in 0u64..e.tools.len() {
+            if e.tools[i].name == tc.name {
+                break .Some(i)
+            }
+        } else {
+            .None
+        }
+        let tool_idx = match tool_idx_opt {
+            .Some(i) => i,
+            .None => {
+                return finish_json_response(
+                    move permit,
+                    200u16,
+                    .None,
+                    .Some(PROTO_2026_07_28),
+                    make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, "unknown tool '${tc.name}'"),
+                    Vec.new(),
+                )
+            },
+        }
+        let schema_err: Option<str> = try {
+            validate_schema_prevalidated_str(e.tools[tool_idx].input_schema_json, tc.arguments_raw)?
+            .None
+        } catch {
+            ProtocolError.SchemaViolation { detail, path } => .Some("schema violation at ${path}: ${detail}")
+            ProtocolError.InvalidJson { detail, .. } => .Some(detail)
+            ProtocolError.HttpSecurityError { .. }
+            | ProtocolError.SessionError { .. }
+            | ProtocolError.TaskTransitionError { .. }
+            | ProtocolError.RateLimitExceeded { .. }
+            | ProtocolError.PayloadTooLarge { .. }
+            | ProtocolError.Overflow { .. } => .Some("schema validation failed")
+        }
+        match schema_err {
+            .Some(msg) => {
+                return finish_json_response(
+                    move permit,
+                    200u16,
+                    .None,
+                    .Some(PROTO_2026_07_28),
+                    make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, msg),
+                    Vec.new(),
+                )
+            },
+            .None => {},
+        }
+        e.scratch.clear()
+        e.scratch.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+        e.scratch.push_str(id_raw)
+        e.scratch.push_str(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":")
+        std.json.push_str(mut e.scratch, tc.arguments_raw)
+        e.scratch.push_str("}],\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"blood-mcp-http\",\"version\":\"0.2.0\"}}}}")
+        let body = try { e.scratch.to_str()? } catch {
+            std.Malformed { .. } => "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"encoding error\"}}"
+        }
+        return finish_json_response(
+            move permit,
+            200u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            body,
+            Vec.new(),
+        )
+    }
+    if method == "subscriptions/listen" {
+        let sub_id = "sub-stateless-${e.next_sub_num}"
+        e.next_sub_num = e.next_sub_num.saturating_add(1u64)
+        let ack_json = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"subscriptionId\":\"${sub_id}\",\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":\"${sub_id}\"}}}"
+        let ev1 = SseEvent { id: "1", event: "message", data: ack_json }
+        let events: Vec<SseEvent> = Vec.new()
+        events.push(move ev1)
+        return finish_sse_response_with_scratch(
+            move permit,
+            200u16,
+            .None,
+            .Some(PROTO_2026_07_28),
+            events,
+            Vec.new(),
+            mut e.scratch,
+        )
+    }
+    // Removed methods (initialize, ping) and unknown/unadvertised methods (prompts/list, etc.) -> 404 + -32601
+    finish_json_response(
+        move permit,
+        404u16,
+        .None,
+        .Some(PROTO_2026_07_28),
+        make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32601i64, "Method not found: ${method}"),
+        Vec.new(),
+    )
 }
 
 priv fn build_tools_list_result(tools: Vec<ToolDef>) -> str {
@@ -1946,9 +2499,33 @@ pub fn McpHttpEngine.handle_http(mut e: McpHttpEngine, req: HttpRequest) -> Http
         .None => false,
     }
 
+    let hdr_pv_opt: Option<str> = match sess_hdr_opt {
+        .None => {
+            try {
+                get_single_header_ci(req.headers, "mcp-protocol-version", 400u16)?
+            } catch {
+                ProtocolError.HttpSecurityError { .. }
+                | ProtocolError.InvalidJson { .. }
+                | ProtocolError.SchemaViolation { .. }
+                | ProtocolError.SessionError { .. }
+                | ProtocolError.TaskTransitionError { .. }
+                | ProtocolError.RateLimitExceeded { .. }
+                | ProtocolError.PayloadTooLarge { .. }
+                | ProtocolError.Overflow { .. } => .None
+            }
+        },
+        .Some(_) => .None,
+    }
+    let is_stateless_hdr = match hdr_pv_opt {
+        .Some(hpv_raw) => {
+            let hpv = trim_ows_str(hpv_raw)
+            hpv == PROTO_2026_07_28 || parse_proto_version(hpv).is_none()
+        },
+        .None => false,
+    }
     let body_bytes = std.bytes.of_str(req.body)
     let rpc_res: Result<(bool, Vec<JsonRpcItem>), (u16, i64, str)> = try {
-        .Ok(parse_jsonrpc_payload(body_bytes.view_of(), e.config.max_payload_bytes, session_allows_batch)?)
+        .Ok(parse_jsonrpc_payload_mode(body_bytes.view_of(), e.config.max_payload_bytes, session_allows_batch, is_stateless_hdr)?)
     } catch {
         JsonRpcErr.TooLarge { size, limit } => .Err((413u16, -32600i64, "payload size ${size} exceeds limit ${limit}"))
         JsonRpcErr.Parse { detail, .. } => .Err((400u16, -32700i64, detail))
@@ -1967,6 +2544,19 @@ pub fn McpHttpEngine.handle_http(mut e: McpHttpEngine, req: HttpRequest) -> Http
                 Vec.new(),
             )
         },
+    }
+
+    // Check stateless 2026-07-28 mode (no Mcp-Session-Id header AND explicit MCP-Protocol-Version header)
+    if !is_batch {
+        match hdr_pv_opt {
+            .Some(hpv_raw) => {
+                let hpv = trim_ows_str(hpv_raw)
+                if hpv == PROTO_2026_07_28 || parse_proto_version(hpv).is_none() {
+                    return handle_stateless_2026_07_28(mut e, move permit, req, items[0u64], hpv)
+                }
+            },
+            .None => {},
+        }
     }
 
     // Check initialize (single non-batch request)

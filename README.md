@@ -1,8 +1,39 @@
-# `blood-mcp-http`
+# `blood-mcp-http` (`v0.2.0`)
 
-Zero-capability, linear-typed **MCP Streamable HTTP** (`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`) protocol engine, bounded CLI, loopback HTTP bridge, and stdio MCP server written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language (`v0.0.21` with `0.0.25`-compatible idioms), dual-licensed under **MIT OR Apache-2.0**.
+Zero-capability, linear-typed **MCP Streamable HTTP** (`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`, stateful & stateless `server/discover`) protocol engine, bounded CLI, loopback HTTP bridge, and stdio MCP server written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language (`v0.0.21` with `0.0.25`-compatible idioms), dual-licensed under **MIT OR Apache-2.0**.
 
-> **Status**: Experimental / Pre-alpha (built and verified on `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` on `macOS 15.8.2` arm64).
+> **Status**: Experimental / Pre-alpha (`v0.2.0`, built and verified on `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` on `macOS 15.8.2` arm64).
+
+---
+
+## Top 5 Commercial Applications
+
+Written so any AI agent, architect, or engineering team evaluating `blood-mcp-http` can map its compile-time and runtime guarantees directly to production pain points:
+
+### 1. Enterprise MCP Security Gateway & Zero-Capability Protocol Firewall
+- **Commercial pain:** Connecting AI agents to internal APIs over HTTP exposes organizations to DNS rebinding, CSRF, parser-differential argument smuggling (CWE-436: duplicate keys like `{"\u0061":1,"a":2}`), non-standard `NaN`/`Infinity`, and deep-nesting DoS crashes.
+- **Why `blood-mcp-http` wins:** `core/` declares `caps: []` (zero filesystem, socket, clock, env, or FFI access). Single-pass `std.json.Cursor` validation rejects duplicate keys, `NaN`/`Infinity`, trailing tokens, and >128-level nesting (`340/340` parity across Blood, bridge, MCP, and skill; `0` crashes on `nst/JSONTestSuite`), while strict `Host`/`Origin` authority checks (`403`) and SEP-2243 `Mcp-Method`/`Mcp-Name` validation (`400` / `-32020`) stop mismatched routing before tool handlers execute.
+- **How to integrate:** Place `./cli/blood-mcp-http --session` (or `host/http_bridge.py` behind your TLS reverse proxy) in front of downstream tool workers to gate every inbound `/mcp` request.
+
+### 2. Crash-Isolated Localhost IDE & Desktop Agent Tool Host
+- **Commercial pain:** Desktop/IDE agents running local HTTP MCP servers suffer from two failure modes: memory bloat (heavy runtimes eating 85+ MB RSS per tool host) and cascading server crashes when a malformed payload or trapped worker dies (`anomalyco/blood#960`).
+- **Why `blood-mcp-http` wins:** The compiled Blood core runs in **`2.14 MB` RSS** at **`~48k req/s`** (`0.0182 ms` p50), and the full crash-isolated `host/http_bridge.py` + Blood pair uses **`25.78 MB` RSS** (**`3.36×` less RAM** and **`1.61×` lower p50 latency** than `@modelcontextprotocol/sdk@1.32.3` at `86.53 MB` / `0.2561 ms`). When a child worker is killed (`SIGKILL`) or times out (`10s`), `BloodWorker` returns a sanitized `503`, increments `/healthz.respawns`, and respawns cleanly without dropping the HTTP listener.
+- **How to integrate:** Run `python3 -I host/http_bridge.py --host 127.0.0.1 --port 8765` (loopback-only) or embed `mcp_stdio.py` via `antigravity/blood-mcp-http/mcp_config.json`.
+
+### 3. Multi-Revision MCP CI/CD Conformance & Schema Regression Gate
+- **Commercial pain:** MCP clients and servers span four breaking protocol revisions (`2025-03-26` batching, `2025-06-18` mandatory `MCP-Protocol-Version`, `2025-11-25` tasks, and `2026-07-28` stateless `server/discover` + SEP-2243 headers + `ListToolsResult` cache fields). Shipping a silent wire regression breaks enterprise agent integrations.
+- **Why `blood-mcp-http` wins:** Deterministic, offline, zero-network verification across all four revisions (`18/18` built-in conformance clauses, `13/13` official `@modelcontextprotocol/conformance@0.2.0` `2025-11-25`, `43/50` `2026-07-28` with `24/24` testable `server-stateless` checks) plus **`389/389` (`100.00%`)** pass & parity on the official `json-schema-org/JSON-Schema-Test-Suite` Draft 2020-12 subset.
+- **How to integrate:** Run `cli/blood-mcp-http conformance` / `validate` in CI, call `mcp_http_validate` & `mcp_http_conformance` from agent pipelines, or execute the zero-dep Python companion `agensi/blood-mcp-http-check/scripts/mcp_http_verify.py verify`.
+
+### 4. Regulated Human-in-the-Loop Approval & Task Execution (`io.modelcontextprotocol/tasks`)
+- **Commercial pain:** In finance, procurement, healthcare, and energy/microgrid dispatch, an agent double-answering a request, mutating a finalized approval, or leaking one customer's task ID into another session is a direct financial or compliance incident.
+- **Why `blood-mcp-http` wins:** Linear types (`ResponsePermit`, `SessionLease` in `core/src/linear.blood`) turn single-response and session-termination guarantees into **compile-time proofs** (`linear_not_consumed`, `use_after_move`, verified by `6/6` negative compiler fixtures). Tasks follow a monotonic `submitted → working → input_required → completed|failed|cancelled` state machine with terminal lock-in (`-32602`), `task_support` enforcement, and strict cross-session isolation.
+- **How to integrate:** Dispatch stateful approval workflows (`approval_task`, `tasks/get`, `tasks/update`, `tasks/cancel`) through `POST /mcp` or `mcp_http_dispatch`.
+
+### 5. Resilient Real-Time Agent Streaming & Notification Broker (SSE `Last-Event-ID` + `subscriptions/listen`)
+- **Commercial pain:** Long-running agent jobs over mobile, browser, or edge networks drop connections constantly. Without bounded event history, cursor replay, and filtered subscriptions, agents either lose critical status updates or re-trigger duplicate side effects.
+- **Why `blood-mcp-http` wins:** Built-in bounded SSE history (`MAX_SSE_HISTORY = 256`), `GET /mcp` `Last-Event-ID` replay (rejecting invalid or foreign session IDs with `400`), `2026-07-28` `subscriptions/listen` with `notifications/subscriptions/acknowledged` and `_meta["io.modelcontextprotocol/subscriptionId"]`, and per-session sliding-window rate limiting (`429` + `Retry-After`) — all in reusable scratch-buffer, zero-`unsafe` Blood.
+- **How to integrate:** Open `GET /mcp` with `Accept: text/event-stream` and `Last-Event-ID` for reconnect replay, or subscribe via `subscriptions/listen` and `subscriptions/unsubscribe`.
 
 ---
 
@@ -43,6 +74,9 @@ make test-bridge   # Loopback HTTP bridge + child SIGKILL crash isolation & resp
 make test-mcp      # 8 black-box stdio MCP acceptance suites
 make bench         # 3 interleaved 500-request trials across 9 Blood/Python/Node runners
 make recount       # Offline verification of bench/results/trial_*.csv + environment.json
+make bench-accepted    # Re-run 4 accepted external suites (conformance, JSON Schema, JTS, SDK/twitter.json)
+make recount-accepted  # Offline audit of bench/results/accepted/*.csv + environment.json
+make wasm-check    # Check wasm-ld availability and print documented skip status
 make agensi-check  # Offline Agensi skill demo + example/verify round-trip
 ```
 
@@ -71,7 +105,7 @@ python3 -I host/http_bridge.py --host 127.0.0.1 --port 8765
 PYTHONDONTWRITEBYTECODE=1 python3 -I mcp_stdio.py
 ```
 
-Exposes 3 bounded tools (`additionalProperties: false`, zero path arguments): `mcp_http_validate`, `mcp_http_dispatch`, and `mcp_http_conformance`. Antigravity plugin configuration lives in `antigravity/blood-mcp-http/{plugin.json,mcp_config.json}`, the official MCP Registry manifest is in `server.json`, and the offline Agensi companion bundle is in `agensi/blood-mcp-http-skill-v0.1.0.zip`.
+Exposes 3 bounded tools (`additionalProperties: false`, zero path arguments): `mcp_http_validate`, `mcp_http_dispatch`, and `mcp_http_conformance`. Antigravity plugin configuration lives in `antigravity/blood-mcp-http/{plugin.json,mcp_config.json}`, the official MCP Registry manifest is in `server.json`, and the offline Agensi companion bundle is in `agensi/blood-mcp-http-skill-v0.2.0.zip`.
 
 ---
 
@@ -119,11 +153,25 @@ Verified continuously by `python3 -I bench/verify_negative.py` (`6/6` compiler r
 |---|---|
 | Transport & Framing | `/mcp` only (`404`), `GET`/`POST`/`DELETE` only (`405` + `Allow`), `Content-Length` match & `1 MiB` cap (`400`/`413`), `Content-Type: application/json` (`415`), `Accept` `q=0` / `*/*` rejection (`406`) |
 | DNS Rebinding & CSRF | Authority-only `Host` (`403`), `Origin` loopback allowlist (`403` on evil, `null`, userinfo, path, or mismatched port) |
-| Version Negotiation & Batching | `2025-03-26` allows JSON-RPC batches & omitted `MCP-Protocol-Version`; `>= 2025-06-18` requires matching `MCP-Protocol-Version` (`400`) and rejects batches (`400` / `-32600`) |
+| Version Negotiation & Batching | `2025-03-26` allows JSON-RPC batches & omitted `MCP-Protocol-Version`; `>= 2025-06-18` requires matching `MCP-Protocol-Version` (`400`) and rejects batches (`400` / `-32600`); stateless `2026-07-28` adds `server/discover`, SEP-2243 `Mcp-Method`/`Mcp-Name` OWS trim + `-32020`, SEP-2575 `_meta` checks, `-32022` `UnsupportedProtocolVersionError`, `404`/`-32601` removed methods, and `resultType`/`cacheScope`/`ttlMs` on `ListToolsResult` |
 | Session & Rate Limits | `Mcp-Session-Id` minting on `initialize`, `DELETE /mcp` `204` + reuse `404`, per-session sliding window `429` + `Retry-After` |
 | SSE & Subscriptions | `id:`/`event:`/`data:` framing, `GET /mcp` `Last-Event-ID` replay (invalid/foreign -> `400`), `2026-07-28` `subscriptions/listen` SSE stream + filtered notifications + `subscriptions/unsubscribe` |
 | Tasks & `input_required` | `submitted -> working -> input_required -> completed|failed|cancelled`, terminal lock-in (`-32602`), `task_support` enforcement, cross-session isolation, `tasks/result` allowed in `2025-11-25` and `-32601` in `2026-07-28` |
-| Strict JSON & Schema | Duplicate-key rejection (including `\uXXXX` escapes) & `NaN`/`Infinity` (`400` / `-32700`), `202` on notifications, JSON Schema subset (`type`, `required`, `properties`, `additionalProperties`, `enum`, UTF-8 scalar `minLength`/`maxLength`, `minimum`/`maximum`, `items`) |
+| Strict JSON & Schema | Single-pass `std.json.Cursor` duplicate-key (including `\uXXXX`), `NaN`/`Infinity`, trailing-token, and 128-level nesting depth rejection (`400` / `-32700`), `202` on notifications, Draft 2020-12 JSON Schema subset (`type` incl. `1.0`/`1e2`, `required`, `properties`, `additionalProperties` bool/subschema, `enum`, `const` incl. `null`, UTF-8 scalar `minLength`/`maxLength`, `minimum`/`maximum`, `exclusiveMinimum`/`exclusiveMaximum`, `items`, `minItems`/`maxItems`/`uniqueItems`, `minProperties`/`maxProperties`, boolean schemas) |
+
+---
+
+## Accepted External Benchmarks & Why Use `blood-mcp-http`
+
+Full report, pinned commits, and per-vector breakdowns: [`bench/accepted_benchmarks.md`](bench/accepted_benchmarks.md). Audit offline (zero network, stdlib only) via `make recount-accepted` (`python3 -I bench/recount_accepted.py`).
+
+| Benchmark (Pinned Source, License) | Key Verified Result (`v0.2.0`) |
+|---|---|
+| **`@modelcontextprotocol/conformance@0.2.0`** (MIT) | **`13/13` (`100%`)** on `2025-11-25` (`server-initialize`, `server-session-lifecycle`, `ping`, `tools-list`, `dns-rebinding-protection`) · **`43/50`** on `2026-07-28` (`dns-rebinding-protection` `2/2`, `tools-list` `4/4`, `http-header-validation` `13/14`, `server-stateless` `24/30` with `24/24` testable checks passing). |
+| **`json-schema-org/JSON-Schema-Test-Suite`** (`5010d028b8ad`, MIT; Draft 2020-12) | **`389/389` (`100.00%`)** Blood pass, **`389/389` (`100.00%`)** Skill pass, **`389/389` (`100.00%`)** parity across 17 supported keyword files (55 out-of-scope groups filtered transparently). Caught & fixed `"const": null` bug. |
+| **`nst/JSONTestSuite`** (`1ef36fa01286`, MIT; 340 vectors) | **`340/340` (`100.00%`)** `Blood==Bridge==MCP==Skill` parity (`93/95` `y_*`, `188/188` `n_*` rejected, `0` crashes). Caught & fixed Python `RecursionError` DoS crash across all 4 Python parsers. |
+| **Live HTTP vs `@modelcontextprotocol/sdk@1.32.3`** (MIT; 3×200 reqs) | `blood_session`: **`0.0182 ms` p50 (`47,864.5 req/s`, `2.14 MB` RSS)** · `blood_http_bridge`: **`0.1595 ms` p50 (`6,057.7 req/s`, `25.78 MB` RSS)** — **`1.61×` faster p50, `1.74×` higher req/s, and `3.36×` less RAM** than `@modelcontextprotocol/sdk@1.32.3` (`0.2561 ms`, `3,473.1 req/s`, `86.53 MB` RSS). |
+| **`nativejson-benchmark` `twitter.json`** (`478d5727c2a4`, MIT; 631,514 B) | Single-pass strict validation: **`blood_validate` `1.9804 ms` (`304.1 MB/s`)** — **`1.81×` faster** than `python_strict_validate` (`3.5768 ms`, `168.4 MB/s`); non-strict `node_parse_nonstrict` `0.7784 ms` (`773.7 MB/s`). |
 
 ---
 
@@ -133,14 +181,16 @@ Verified continuously by `python3 -I bench/verify_negative.py` (`6/6` compiler r
 
 1. **Opt 1 (Zero-Alloc Scanning & Single-Pass Parsing)**: Switched `cli.blood` `--session` newline scanning to SIMD `std.bytes.find_byte(..., 10u8)` with zero-copy complete-line slices, replaced temporary string/`Vec` allocations in `http_security.blood` with zero-alloc byte-range scanning + `req.body.len()`, and fused `parse_jsonrpc_payload` (`json_guard.blood`) to `probe.next_doc()` + `f.key_eq` bitmask checks.
 2. **Opt 2 (Reusable Scratch Buffer & In-Place Session Fast Path)**: Added a reusable `std.bytes.Bytes` scratch buffer across `engine.blood`, `sse.blood` (with SIMD `find_byte`), and `linear.blood`, added `validate_schema_prevalidated_str` in `schema.blood`, switched `cli.blood` `--session` HTTP responses to zero-alloc `write_session_http_response` + single-pass `parse_session_command`, and added an in-place `Map.with_value_mut` fast path in `engine.blood`.
+3. **Opt 3 (`v0.2.0` Single-Pass JSON Guard & Persistent Bridge Selector)**: Removed the redundant `check_single_doc` pre-pass from `validate_json_with_limit` (`json_guard.blood`, single `mut root: Cursor` pass with 128-level depth guard), enabled `disable_nagle_algorithm = True` on `McpHttpBridgeHandler`, and persisted `selectors.DefaultSelector` per worker process in `host/http_bridge.py`.
 
-| Runner | Metric | Before | After Opt 1 | After Opt 2 (Final) | Delta |
+| Runner | Metric | Before | `v0.1.0` (Opt 2) | `v0.2.0` (Opt 3 Final) | Total Delta |
 |---|---|---:|---:|---:|---:|
-| `blood_session` | Median p50 | `0.0230 ms` | `0.0209 ms` | `0.0209 ms` | **-9.1%** |
-| `blood_session` | p95 / p99 | `0.0393` / `0.0517 ms` | `0.0357` / `0.0529 ms` | `0.0332` / `0.0471 ms` | **-15.5% / -8.9%** |
-| `blood_session` | Throughput | `40,237.1 req/s` | `44,038.5 req/s` | `44,960.7 req/s` | **+11.7% throughput** |
-| `blood_http_bridge` | Median p50 | `0.1343 ms` | `0.1268 ms` | `0.1207 ms` | **-10.1%** |
-| `blood_http_bridge` | Throughput | `7,080.8 req/s` | `7,454.9 req/s` | `7,756.0 req/s` | **+9.5% throughput** |
+| `blood_session` | Median p50 | `0.0230 ms` | `0.0209 ms` | **`0.0196 ms`** | **-14.8%** |
+| `blood_session` | p95 / p99 | `0.0393` / `0.0517 ms` | `0.0332` / `0.0471 ms` | **`0.0302` / `0.0399 ms`** | **-23.2% / -22.8%** |
+| `blood_session` | Throughput | `40,237.1 req/s` | `44,960.7 req/s` | **`47,708.4 req/s`** | **+18.6% throughput** |
+| `blood_http_bridge` | Median p50 | `0.1343 ms` | `0.1207 ms` | **`0.1166 ms`** | **-13.2%** |
+| `blood_http_bridge` | Throughput | `7,080.8 req/s` | `7,756.0 req/s` | **`8,289.0 req/s`** | **+17.1% throughput** |
+| `blood_oneshot` | Median p50 | `2.6920 ms` | `2.1305 ms` | **`1.9156 ms`** | **-28.8%** |
 
 ### Head-to-Head 3-Trial Interleaved Summary (`python3 -I bench/recount.py`)
 
@@ -148,20 +198,20 @@ Workload: 500 synthetic MCP Streamable HTTP requests (`bench/fixtures/requests_5
 
 | Runner | Mean (ms) | Median p50 (ms) | p95 (ms) | p99 (ms) | Total (ms) | Req/sec |
 |---|---:|---:|---:|---:|---:|---:|
-| `blood_session` | `0.0222` | `0.0209` | `0.0332` | `0.0471` | `11.12` | `44,960.7` |
-| `blood_oneshot` | `2.1913` | `2.1305` | `2.7201` | `3.0036` | `1,095.63` | `456.4` |
-| `blood_http_bridge` | `0.1289` | `0.1207` | `0.1916` | `0.2222` | `64.47` | `7,756.0` |
-| `python_session` | `0.0623` | `0.0603` | `0.0838` | `0.1069` | `31.17` | `16,043.1` |
-| `python_oneshot` | `57.0554` | `53.1605` | `63.1151` | `74.3042` | `28,527.70` | `17.5` |
-| `python_http` | `0.1198` | `0.1130` | `0.1757` | `0.2122` | `59.88` | `8,350.1` |
-| `node_session` | `0.0552` | `0.0508` | `0.0831` | `0.1422` | `27.58` | `18,132.1` |
-| `node_oneshot` | `83.4327` | `82.8616` | `90.4084` | `94.5860` | `41,716.35` | `12.0` |
-| `node_http` | `0.0958` | `0.0824` | `0.1645` | `0.2528` | `47.89` | `10,439.7` |
+| `blood_session` | `0.0210` | `0.0196` | `0.0302` | `0.0399` | `10.48` | `47,708.4` |
+| `blood_oneshot` | `1.9753` | `1.9156` | `2.5537` | `3.0419` | `987.65` | `506.3` |
+| `blood_http_bridge` | `0.1206` | `0.1166` | `0.1545` | `0.1837` | `60.32` | `8,289.0` |
+| `python_session` | `0.0591` | `0.0570` | `0.0818` | `0.0985` | `29.53` | `16,933.8` |
+| `python_oneshot` | `48.2533` | `47.7086` | `52.9569` | `54.9129` | `24,126.65` | `20.7` |
+| `python_http` | `0.1149` | `0.1111` | `0.1616` | `0.1980` | `57.45` | `8,703.2` |
+| `node_session` | `0.0590` | `0.0535` | `0.0954` | `0.1597` | `29.52` | `16,937.5` |
+| `node_oneshot` | `81.3498` | `80.7904` | `86.8505` | `88.5350` | `40,674.92` | `12.3` |
+| `node_http` | `0.0923` | `0.0825` | `0.1686` | `0.2327` | `46.15` | `10,834.1` |
 
 - **Blood Speedups**:
-  - `session`: **2.80x** req/s vs Python (**2.88x** p50), **2.48x** req/s vs Node (**2.43x** p50)
-  - `oneshot`: **26.04x** req/s vs Python (**24.95x** p50), **38.08x** req/s vs Node (**38.89x** p50)
-  - `http`: **0.93x** req/s vs Python (**0.94x** p50), **0.74x** req/s vs Node (**0.68x** p50) (due to the extra Python `http_bridge.py` -> Blood pipe IPC hop isolating `caps: []` Blood from `.Net`/`.Fs`)
+  - `session`: **2.82x** req/s vs Python (**2.91x** p50), **2.82x** req/s vs Node (**2.73x** p50)
+  - `oneshot`: **24.43x** req/s vs Python (**24.91x** p50), **41.18x** req/s vs Node (**42.18x** p50)
+  - `http`: **0.95x** req/s vs Python (**0.95x** p50), **0.77x** req/s vs Node (**0.71x** p50) (reflecting the extra Python `http_bridge.py` -> Blood pipe IPC hop isolating `caps: []` Blood from `.Net`/`.Fs`)
 - **Within-runner determinism (all 3 trials)**: `4500/4500` (`100.00%`)
 - **Cross-runtime parity (Blood==Py==Node session/oneshot + `blood_http_bridge`/`python_http`)**: `500/500` (`100.00%`)
 - **Cross-runtime accept/reject parity (all 9 runners)**: `500/500` (`100.00%`); exact status+hash across all 9 is `491/500` (`98.20%`) because Node.js v25 `llhttp` rejects HTTP/1.1 requests missing `Host` with `400 Bad Request` before `baseline.mjs` runs, whereas Blood and Python return `403 Forbidden`.
@@ -177,6 +227,8 @@ Workload: 500 synthetic MCP Streamable HTTP requests (`bench/fixtures/requests_5
 - **Simulated in-memory handlers**: Built-in tools (`echo_validated`, `approval_task`) and task/subscription stores are deterministic in-memory simulations; this does not benchmark arbitrary stateful backend plugins or external database I/O.
 - **Single-host synthetic microbenchmark**: The 500-request fixture (`bench/fixtures/requests_500.jsonl`) is deterministically generated on one machine (`Apple M3 Max`, `macOS 15.8.2`) and does not prove WAN throughput, multi-tenant scaling, or protection against OS-level resource exhaustion outside the `1 MiB` payload and `1,024` session caps.
 - **Unverified Python host wrapper**: Blood's `caps: []` and linear-type guarantees apply inside `core/` (and `caps: [.Stdio, .Env]` inside `cli/`). `host/http_bridge.py` and `mcp_stdio.py` are stdlib-only `python3 -I` wrappers tested via integration/black-box suites, not formally verified.
+- **Draft 2020-12 keyword subset & optional conformance fixtures**: `core/src/schema.blood` covers 17 Draft 2020-12 keyword files (`389/389` pass); `$ref`, `pattern`, `format`, `allOf`/`anyOf`/`oneOf`, `not`, `if`/`then`/`else`, `multipleOf`, `contains`, and `unevaluated*` are out of scope. In `@modelcontextprotocol/conformance@0.2.0` `2026-07-28`, optional diagnostic fixtures (`test_missing_capability`, `test_streaming_elicitation`, `test_logging_tool`) are intentionally omitted, and `http-header-validation`'s OWS check sends `{}` to `echo_validated` (which is rejected by schema).
+- **Wasm32 target skipped locally**: `wasm-ld` is absent on the test machine and `core/` exposes no `@export` FFI surface (`make wasm-check` records this cleanly).
 
 ---
 

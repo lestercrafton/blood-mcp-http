@@ -91,7 +91,13 @@ priv fn check_single_doc(raw: [u8]) fails { ProtocolError } {
     }
 }
 
-priv fn validate_cursor_recursive(cur: std.json.Cursor, src: [u8]) fails { ProtocolError } {
+priv fn validate_cursor_recursive(mut cur: std.json.Cursor, src: [u8], depth: u64) fails { ProtocolError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
     let k = try {
         cur.kind()?
     } catch {
@@ -101,9 +107,8 @@ priv fn validate_cursor_recursive(cur: std.json.Cursor, src: [u8]) fails { Proto
     }
     match k {
         .Null | .Bool | .Number | .Str => {
-            let scalar = cur
             try {
-                scalar.skip_value()?
+                cur.skip_value()?
             } catch {
                 b => {
                     fail map_json_bad_proto(b, src)
@@ -111,28 +116,29 @@ priv fn validate_cursor_recursive(cur: std.json.Cursor, src: [u8]) fails { Proto
             }
         },
         .Array => {
-            let arr = cur
             loop {
                 let elem_opt = try {
-                    arr.next_elem()?
+                    cur.next_elem()?
                 } catch {
                     b => {
                         fail map_json_bad_proto(b, src)
                     }
                 }
                 match elem_opt {
-                    .Some(elem) => validate_cursor_recursive(elem, src)?,
+                    .Some(elem) => {
+                        let e_cur = elem
+                        validate_cursor_recursive(mut e_cur, src, depth + 1u64)?
+                    },
                     .None => break,
                 }
             }
         },
         .Object => {
-            let obj = cur
             let first_key: Option<str> = .None
             let keys: Vec<str> = Vec.new()
             loop {
                 let field_opt = try {
-                    obj.next_field()?
+                    cur.next_field()?
                 } catch {
                     b => {
                         fail map_json_bad_proto(b, src)
@@ -176,7 +182,8 @@ priv fn validate_cursor_recursive(cur: std.json.Cursor, src: [u8]) fails { Proto
                                 }
                             },
                         }
-                        validate_cursor_recursive(f.value, src)?
+                        let v_cur = f.value
+                        validate_cursor_recursive(mut v_cur, src, depth + 1u64)?
                     },
                     .None => break,
                 }
@@ -201,8 +208,17 @@ pub fn validate_json_with_limit(raw: [u8], max_bytes: u64) fails { ProtocolError
     if raw.len() > max_bytes {
         fail .PayloadTooLarge { size: raw.len(), limit: max_bytes }
     }
-    check_single_doc(raw)?
-    validate_cursor_recursive(std.json.Cursor.new(raw), raw)?
+    if raw.len() == 0u64 {
+        fail .InvalidJson { detail: "empty JSON input", offset: 0u64 }
+    }
+    let root = std.json.Cursor.new(raw)
+    validate_cursor_recursive(mut root, raw, 0u64)?
+    if !root.at_end() {
+        fail .InvalidJson {
+            detail: "trailing tokens after JSON document",
+            offset: root.offset(),
+        }
+    }
 }
 
 pub fn validate_json_strict(raw: [u8]) fails { ProtocolError } {
@@ -513,8 +529,9 @@ priv fn extract_init_protocol_version(params_cur: std.json.Cursor, src: [u8]) ->
 }
 
 priv fn validate_subtree_unique_keys(cur: std.json.Cursor, src: [u8]) fails { JsonRpcErr } {
+    let sub = cur
     try {
-        validate_cursor_recursive(cur, src)?
+        validate_cursor_recursive(mut sub, src, 1u64)?
     } catch {
         ProtocolError.InvalidJson { detail, offset } => {
             fail JsonRpcErr.Parse { detail: detail, offset: offset }
@@ -535,7 +552,7 @@ priv fn validate_subtree_unique_keys(cur: std.json.Cursor, src: [u8]) fails { Js
     }
 }
 
-priv fn validate_jsonrpc_item(cur: std.json.Cursor, src: [u8], in_batch: bool) -> JsonRpcItem fails { JsonRpcErr } {
+priv fn validate_jsonrpc_item(cur: std.json.Cursor, src: [u8], in_batch: bool, stateless_mode: bool) -> JsonRpcItem fails { JsonRpcErr } {
     let k = try {
         cur.kind()?
     } catch {
@@ -757,7 +774,7 @@ priv fn validate_jsonrpc_item(cur: std.json.Cursor, src: [u8], in_batch: bool) -
             if has_result || has_error {
                 fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC request must not include result or error" }
             }
-            if m == "initialize" {
+            if m == "initialize" && !stateless_mode {
                 if in_batch {
                     fail JsonRpcErr.InvalidRequest { detail: "initialize is forbidden inside a batch" }
                 }
@@ -827,7 +844,7 @@ priv fn validate_jsonrpc_item(cur: std.json.Cursor, src: [u8], in_batch: bool) -
     }
 }
 
-pub fn parse_jsonrpc_payload(raw: [u8], max_bytes: u64, allow_batch: bool) -> (bool, Vec<JsonRpcItem>) fails { JsonRpcErr } {
+pub fn parse_jsonrpc_payload_mode(raw: [u8], max_bytes: u64, allow_batch: bool, stateless_mode: bool) -> (bool, Vec<JsonRpcItem>) fails { JsonRpcErr } {
     if raw.len() > max_bytes {
         fail JsonRpcErr.TooLarge { size: raw.len(), limit: max_bytes }
     }
@@ -865,7 +882,7 @@ pub fn parse_jsonrpc_payload(raw: [u8], max_bytes: u64, allow_batch: bool) -> (b
     }
     match rk {
         .Object => {
-            let item = validate_jsonrpc_item(root, raw, false)?
+            let item = validate_jsonrpc_item(root, raw, false, stateless_mode)?
             let items: Vec<JsonRpcItem> = Vec.new()
             items.push(move item)
             (false, move items)
@@ -888,7 +905,7 @@ pub fn parse_jsonrpc_payload(raw: [u8], max_bytes: u64, allow_batch: bool) -> (b
                 }
                 match elem_opt {
                     .Some(elem) => {
-                        let item = validate_jsonrpc_item(elem, raw, true)?
+                        let item = validate_jsonrpc_item(elem, raw, true, stateless_mode)?
                         items.push(move item)
                     },
                     .None => break,
@@ -903,6 +920,10 @@ pub fn parse_jsonrpc_payload(raw: [u8], max_bytes: u64, allow_batch: bool) -> (b
             fail JsonRpcErr.InvalidRequest { detail: "JSON-RPC payload must be an object or array" }
         },
     }
+}
+
+pub fn parse_jsonrpc_payload(raw: [u8], max_bytes: u64, allow_batch: bool) -> (bool, Vec<JsonRpcItem>) fails { JsonRpcErr } {
+    parse_jsonrpc_payload_mode(raw, max_bytes, allow_batch, false)?
 }
 
 pub fn validate_jsonrpc_for_cli(raw: [u8], protocol_version: str) -> JsonRpcCheckResult fails { JsonRpcErr } {

@@ -771,3 +771,161 @@ test "regression rate limit enforces cap at now_ms 0 and now_ms lt window_ms" {
     })
     assert r200_after.status == 200u16
 }
+
+test "v020 json nesting depth limit rejects 130 nested arrays" {
+    let deep = std.bytes.Bytes.with_capacity(280u64)
+    for _i in 0u64..130u64 {
+        deep.push_byte(91u8)
+    }
+    for _j in 0u64..130u64 {
+        deep.push_byte(93u8)
+    }
+    let rejected = try {
+        validate_json_strict(deep.view_of())?
+        false
+    } catch {
+        ProtocolError.InvalidJson { .. } => true
+        ProtocolError.SchemaViolation { .. }
+        | ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => false
+    }
+    assert rejected
+}
+
+test "v020 draft 2020-12 schema keywords and integer semantics" {
+    // 1.0 and 1e2 are integers per Draft 2020-12
+    validate_schema_str("{\"type\":\"integer\"}", "1.0")?
+    validate_schema_str("{\"type\":\"integer\"}", "1e2")?
+    let bad_int = try {
+        validate_schema_str("{\"type\":\"integer\"}", "1.5")?
+        false
+    } catch {
+        ProtocolError.SchemaViolation { .. } => true
+        ProtocolError.InvalidJson { .. }
+        | ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => false
+    }
+    assert bad_int
+
+    // const: null must accept null and reject non-null
+    validate_schema_str("{\"const\":null}", "null")?
+    let bad_const_null = try {
+        validate_schema_str("{\"const\":null}", "false")?
+        false
+    } catch {
+        ProtocolError.SchemaViolation { .. } => true
+        ProtocolError.InvalidJson { .. }
+        | ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => false
+    }
+    assert bad_const_null
+
+    // const + exclusiveMinimum + exclusiveMaximum
+    validate_schema_str("{\"const\":1}", "1.0")?
+    validate_schema_str("{\"type\":\"number\",\"exclusiveMinimum\":0,\"exclusiveMaximum\":10}", "5")?
+    let bad_emin = try {
+        validate_schema_str("{\"type\":\"number\",\"exclusiveMinimum\":0}", "0")?
+        false
+    } catch {
+        ProtocolError.SchemaViolation { .. } => true
+        ProtocolError.InvalidJson { .. }
+        | ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => false
+    }
+    assert bad_emin
+
+    // minItems / maxItems / uniqueItems
+    validate_schema_str("{\"type\":\"array\",\"minItems\":2,\"maxItems\":3,\"uniqueItems\":true}", "[1,2]")?
+    let bad_dup_item = try {
+        validate_schema_str("{\"type\":\"array\",\"uniqueItems\":true}", "[1,1.0]")?
+        false
+    } catch {
+        ProtocolError.SchemaViolation { .. } => true
+        ProtocolError.InvalidJson { .. }
+        | ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => false
+    }
+    assert bad_dup_item
+
+    // minProperties / maxProperties / boolean schema
+    validate_schema_str("{\"type\":\"object\",\"minProperties\":1,\"maxProperties\":2}", "{\"a\":1}")?
+    validate_schema_str("true", "{\"anything\":true}")?
+    let bad_false = try {
+        validate_schema_str("false", "null")?
+        false
+    } catch {
+        ProtocolError.SchemaViolation { .. } => true
+        ProtocolError.InvalidJson { .. }
+        | ProtocolError.HttpSecurityError { .. }
+        | ProtocolError.SessionError { .. }
+        | ProtocolError.TaskTransitionError { .. }
+        | ProtocolError.RateLimitExceeded { .. }
+        | ProtocolError.PayloadTooLarge { .. }
+        | ProtocolError.Overflow { .. } => false
+    }
+    assert bad_false
+}
+
+test "v020 stateless 2026-07-28 discover and sep-2243 header mismatch" {
+    let eng = McpHttpEngine.new(default_engine_config())
+    let disc_hdrs = test_headers_post(.None, .Some(PROTO_2026_07_28))
+    disc_hdrs.push(HttpHeader { name: "Mcp-Method", value: "server/discover" })
+    let r_disc = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move disc_hdrs,
+        body: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+        now_ms: 1000u64,
+        remote_is_loopback: true,
+    })
+    assert r_disc.status == 200u16
+
+    // Mismatched Mcp-Method must return 400 + -32020 echoing id
+    let bad_hdrs = test_headers_post(.None, .Some(PROTO_2026_07_28))
+    bad_hdrs.push(HttpHeader { name: "Mcp-Method", value: "tools/list" })
+    let r_bad = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move bad_hdrs,
+        body: "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+        now_ms: 1001u64,
+        remote_is_loopback: true,
+    })
+    assert r_bad.status == 400u16
+    assert r_bad.body.contains("-32020")
+    assert r_bad.body.contains("\"id\":9")
+
+    // Removed initialize in stateless 2026-07-28 mode must return 404 + -32601
+    let init_hdrs = test_headers_post(.None, .Some(PROTO_2026_07_28))
+    init_hdrs.push(HttpHeader { name: "Mcp-Method", value: "initialize" })
+    let r_init = eng.handle_http(HttpRequest {
+        method: "POST",
+        path: "/mcp",
+        headers: move init_hdrs,
+        body: "{\"jsonrpc\":\"2.0\",\"id\":500,\"method\":\"initialize\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+        now_ms: 1002u64,
+        remote_is_loopback: true,
+    })
+    assert r_init.status == 404u16
+    assert r_init.body.contains("-32601")
+}

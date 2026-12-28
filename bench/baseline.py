@@ -137,13 +137,38 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _check_json_depth(value: Any, max_depth: int = MAX_SCHEMA_DEPTH) -> None:
+    if not isinstance(value, (dict, list)):
+        return
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"JSON nesting depth exceeds {max_depth}")
+        if isinstance(cur, dict):
+            nxt = depth + 1
+            for child in cur.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, nxt))
+        else:
+            nxt = depth + 1
+            for child in cur:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, nxt))
+
+
 def parse_strict_json_str(text: str, max_bytes: int = MAX_PAYLOAD_BYTES) -> Any:
     raw_bytes = text.encode("utf-8")
     if len(raw_bytes) > max_bytes:
         raise ProtocolErr(413, "payload_too_large", f"payload size {len(raw_bytes)} exceeds limit {max_bytes}")
     if not text or not text.strip():
         raise ValueError("empty JSON input")
-    return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
+    try:
+        parsed = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
+    except RecursionError as exc:
+        raise ValueError(f"JSON nesting depth exceeds {MAX_SCHEMA_DEPTH}") from exc
+    _check_json_depth(parsed, MAX_SCHEMA_DEPTH)
+    return parsed
 
 
 def compact_json(obj: Any) -> str:
@@ -1017,7 +1042,7 @@ class McpHttpEngine:
         return {
             "protocolVersion": ver,
             "capabilities": caps,
-            "serverInfo": {"name": "blood-mcp-http", "version": "0.1.0"},
+            "serverInfo": {"name": "blood-mcp-http", "version": "0.2.0"},
         }
 
     def _dispatch_rpc_item(

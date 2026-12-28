@@ -1,0 +1,390 @@
+file,group,test,expected,blood_valid,skill_valid,blood_ok,skill_ok,parity
+type,integer type matches integers,an integer is an integer,true,true,true,true,true,true
+type,integer type matches integers,a float is not an integer,false,false,false,true,true,true
+type,integer type matches integers,a string is not an integer,false,false,false,true,true,true
+type,integer type matches integers,"a string is still not an integer, even if it looks like one",false,false,false,true,true,true
+type,integer type matches integers,an object is not an integer,false,false,false,true,true,true
+type,integer type matches integers,an array is not an integer,false,false,false,true,true,true
+type,integer type matches integers,a boolean is not an integer,false,false,false,true,true,true
+type,integer type matches integers,null is not an integer,false,false,false,true,true,true
+type,integer type matches integers (6),a float with zero fractional part is an integer,true,true,true,true,true,true
+type,number type matches numbers,an integer is a number,true,true,true,true,true,true
+type,number type matches numbers,a float with zero fractional part is a number,true,true,true,true,true,true
+type,number type matches numbers,a float is a number,true,true,true,true,true,true
+type,number type matches numbers,a string is not a number,false,false,false,true,true,true
+type,number type matches numbers,"a string is still not a number, even if it looks like one",false,false,false,true,true,true
+type,number type matches numbers,an object is not a number,false,false,false,true,true,true
+type,number type matches numbers,an array is not a number,false,false,false,true,true,true
+type,number type matches numbers,a boolean is not a number,false,false,false,true,true,true
+type,number type matches numbers,null is not a number,false,false,false,true,true,true
+type,string type matches strings,1 is not a string,false,false,false,true,true,true
+type,string type matches strings,a float is not a string,false,false,false,true,true,true
+type,string type matches strings,a string is a string,true,true,true,true,true,true
+type,string type matches strings,"a string is still a string, even if it looks like a number",true,true,true,true,true,true
+type,string type matches strings,an empty string is still a string,true,true,true,true,true,true
+type,string type matches strings,an object is not a string,false,false,false,true,true,true
+type,string type matches strings,an array is not a string,false,false,false,true,true,true
+type,string type matches strings,a boolean is not a string,false,false,false,true,true,true
+type,string type matches strings,null is not a string,false,false,false,true,true,true
+type,object type matches objects,an integer is not an object,false,false,false,true,true,true
+type,object type matches objects,a float is not an object,false,false,false,true,true,true
+type,object type matches objects,a string is not an object,false,false,false,true,true,true
+type,object type matches objects,an object is an object,true,true,true,true,true,true
+type,object type matches objects,an array is not an object,false,false,false,true,true,true
+type,object type matches objects,a boolean is not an object,false,false,false,true,true,true
+type,object type matches objects,null is not an object,false,false,false,true,true,true
+type,array type matches arrays,an integer is not an array,false,false,false,true,true,true
+type,array type matches arrays,a float is not an array,false,false,false,true,true,true
+type,array type matches arrays,a string is not an array,false,false,false,true,true,true
+type,array type matches arrays,an object is not an array,false,false,false,true,true,true
+type,array type matches arrays,an array is an array,true,true,true,true,true,true
+type,array type matches arrays,a boolean is not an array,false,false,false,true,true,true
+type,array type matches arrays,null is not an array,false,false,false,true,true,true
+type,boolean type matches booleans,an integer is not a boolean,false,false,false,true,true,true
+type,boolean type matches booleans,zero is not a boolean,false,false,false,true,true,true
+type,boolean type matches booleans,a float is not a boolean,false,false,false,true,true,true
+type,boolean type matches booleans,a string is not a boolean,false,false,false,true,true,true
+type,boolean type matches booleans,an empty string is not a boolean,false,false,false,true,true,true
+type,boolean type matches booleans,an object is not a boolean,false,false,false,true,true,true
+type,boolean type matches booleans,an array is not a boolean,false,false,false,true,true,true
+type,boolean type matches booleans,true is a boolean,true,true,true,true,true,true
+type,boolean type matches booleans,false is a boolean,true,true,true,true,true,true
+type,boolean type matches booleans,null is not a boolean,false,false,false,true,true,true
+type,null type matches only the null object,an integer is not null,false,false,false,true,true,true
+type,null type matches only the null object,a float is not null,false,false,false,true,true,true
+type,null type matches only the null object,zero is not null,false,false,false,true,true,true
+type,null type matches only the null object,a string is not null,false,false,false,true,true,true
+type,null type matches only the null object,an empty string is not null,false,false,false,true,true,true
+type,null type matches only the null object,an object is not null,false,false,false,true,true,true
+type,null type matches only the null object,an array is not null,false,false,false,true,true,true
+type,null type matches only the null object,true is not null,false,false,false,true,true,true
+type,null type matches only the null object,false is not null,false,false,false,true,true,true
+type,null type matches only the null object,null is null,true,true,true,true,true,true
+type,type as array with one item,string is valid,true,true,true,true,true,true
+type,type as array with one item,number is invalid,false,false,false,true,true,true
+type,multiple types can be specified in an array,an integer is valid,true,true,true,true,true,true
+type,multiple types can be specified in an array,a string is valid,true,true,true,true,true,true
+type,multiple types can be specified in an array,a float is invalid,false,false,false,true,true,true
+type,multiple types can be specified in an array,an object is invalid,false,false,false,true,true,true
+type,multiple types can be specified in an array,an array is invalid,false,false,false,true,true,true
+type,multiple types can be specified in an array,a boolean is invalid,false,false,false,true,true,true
+type,multiple types can be specified in an array,null is invalid,false,false,false,true,true,true
+type,type: array or object,array is valid,true,true,true,true,true,true
+type,type: array or object,object is valid,true,true,true,true,true,true
+type,type: array or object,number is invalid,false,false,false,true,true,true
+type,type: array or object,string is invalid,false,false,false,true,true,true
+type,type: array or object,null is invalid,false,false,false,true,true,true
+type,"type: array, object or null",array is valid,true,true,true,true,true,true
+type,"type: array, object or null",object is valid,true,true,true,true,true,true
+type,"type: array, object or null",null is valid,true,true,true,true,true,true
+type,"type: array, object or null",number is invalid,false,false,false,true,true,true
+type,"type: array, object or null",string is invalid,false,false,false,true,true,true
+required,required validation,present required property is valid,true,true,true,true,true,true
+required,required validation,non-present required property is invalid,false,false,false,true,true,true
+required,required validation,ignores arrays,true,true,true,true,true,true
+required,required validation,ignores strings,true,true,true,true,true,true
+required,required validation,ignores other non-objects,true,true,true,true,true,true
+required,required validation,ignores null,true,true,true,true,true,true
+required,required validation,ignores boolean,true,true,true,true,true,true
+required,required default validation,not required by default,true,true,true,true,true,true
+required,required with empty array,property not required,true,true,true,true,true,true
+required,required with escaped characters,object with all properties present is valid,true,true,true,true,true,true
+required,required with escaped characters,object with some properties missing is invalid,false,false,false,true,true,true
+required,required properties whose names are Javascript object property names,ignores arrays,true,true,true,true,true,true
+required,required properties whose names are Javascript object property names,ignores other non-objects,true,true,true,true,true,true
+required,required properties whose names are Javascript object property names,none of the properties mentioned,false,false,false,true,true,true
+required,required properties whose names are Javascript object property names,__proto__ present,false,false,false,true,true,true
+required,required properties whose names are Javascript object property names,toString present,false,false,false,true,true,true
+required,required properties whose names are Javascript object property names,constructor present,false,false,false,true,true,true
+required,required properties whose names are Javascript object property names,all present,true,true,true,true,true,true
+required,required with an empty string property name,property present,true,true,true,true,true,true
+required,required with an empty string property name,property absent,false,false,false,true,true,true
+properties,object properties validation,both properties present and valid is valid,true,true,true,true,true,true
+properties,object properties validation,one property invalid is invalid,false,false,false,true,true,true
+properties,object properties validation,both properties invalid is invalid,false,false,false,true,true,true
+properties,object properties validation,doesn't invalidate other properties,true,true,true,true,true,true
+properties,object properties validation,ignores arrays,true,true,true,true,true,true
+properties,object properties validation,ignores other non-objects,true,true,true,true,true,true
+properties,properties with boolean schema,no property present is valid,true,true,true,true,true,true
+properties,properties with boolean schema,only 'true' property present is valid,true,true,true,true,true,true
+properties,properties with boolean schema,only 'false' property present is invalid,false,false,false,true,true,true
+properties,properties with boolean schema,both properties present is invalid,false,false,false,true,true,true
+properties,properties with escaped characters,object with all numbers is valid,true,true,true,true,true,true
+properties,properties with escaped characters,object with strings is invalid,false,false,false,true,true,true
+properties,properties with null valued instance properties,allows null values,true,true,true,true,true,true
+properties,properties whose names are Javascript object property names,ignores arrays,true,true,true,true,true,true
+properties,properties whose names are Javascript object property names,ignores other non-objects,true,true,true,true,true,true
+properties,properties whose names are Javascript object property names,none of the properties mentioned,true,true,true,true,true,true
+properties,properties whose names are Javascript object property names,__proto__ not valid,false,false,false,true,true,true
+properties,properties whose names are Javascript object property names,toString not valid,false,false,false,true,true,true
+properties,properties whose names are Javascript object property names,constructor not valid,false,false,false,true,true,true
+properties,properties whose names are Javascript object property names,all present and valid,true,true,true,true,true,true
+properties,properties with an empty string property name,empty name with a valid value,true,true,true,true,true,true
+properties,properties with an empty string property name,empty name with an invalid value,false,false,false,true,true,true
+additionalProperties,additionalProperties with schema,no additional properties is valid,true,true,true,true,true,true
+additionalProperties,additionalProperties with schema,an additional valid property is valid,true,true,true,true,true,true
+additionalProperties,additionalProperties with schema,an additional invalid property is invalid,false,false,false,true,true,true
+additionalProperties,additionalProperties can exist by itself,an additional valid property is valid,true,true,true,true,true,true
+additionalProperties,additionalProperties can exist by itself,an additional invalid property is invalid,false,false,false,true,true,true
+additionalProperties,additionalProperties are allowed by default,additional properties are allowed,true,true,true,true,true,true
+additionalProperties,additionalProperties with null valued instance properties,allows null values,true,true,true,true,true,true
+additionalProperties,empty string property name declared in properties,empty name is not additional,true,true,true,true,true,true
+additionalProperties,empty string property name as an additional property,empty name valid against additionalProperties,true,true,true,true,true,true
+additionalProperties,empty string property name as an additional property,empty name invalid against additionalProperties,false,false,false,true,true,true
+enum,simple enum validation,one of the enum is valid,true,true,true,true,true,true
+enum,simple enum validation,something else is invalid,false,false,false,true,true,true
+enum,heterogeneous enum validation,one of the enum is valid,true,true,true,true,true,true
+enum,heterogeneous enum validation,something else is invalid,false,false,false,true,true,true
+enum,heterogeneous enum validation,objects are deep compared,false,false,false,true,true,true
+enum,heterogeneous enum validation,valid object matches,true,true,true,true,true,true
+enum,heterogeneous enum validation,extra properties in object is invalid,false,false,false,true,true,true
+enum,heterogeneous enum-with-null validation,null is valid,true,true,true,true,true,true
+enum,heterogeneous enum-with-null validation,number is valid,true,true,true,true,true,true
+enum,heterogeneous enum-with-null validation,something else is invalid,false,false,false,true,true,true
+enum,enums in properties,both properties are valid,true,true,true,true,true,true
+enum,enums in properties,wrong foo value,false,false,false,true,true,true
+enum,enums in properties,wrong bar value,false,false,false,true,true,true
+enum,enums in properties,missing optional property is valid,true,true,true,true,true,true
+enum,enums in properties,missing required property is invalid,false,false,false,true,true,true
+enum,enums in properties,missing all properties is invalid,false,false,false,true,true,true
+enum,enum with escaped characters,member 1 is valid,true,true,true,true,true,true
+enum,enum with escaped characters,member 2 is valid,true,true,true,true,true,true
+enum,enum with escaped characters,another string is invalid,false,false,false,true,true,true
+enum,enum with false does not match 0,false is valid,true,true,true,true,true,true
+enum,enum with false does not match 0,integer zero is invalid,false,false,false,true,true,true
+enum,enum with false does not match 0,float zero is invalid,false,false,false,true,true,true
+enum,enum with [false] does not match [0],[false] is valid,true,true,true,true,true,true
+enum,enum with [false] does not match [0],[0] is invalid,false,false,false,true,true,true
+enum,enum with [false] does not match [0],[0.0] is invalid,false,false,false,true,true,true
+enum,enum with true does not match 1,true is valid,true,true,true,true,true,true
+enum,enum with true does not match 1,integer one is invalid,false,false,false,true,true,true
+enum,enum with true does not match 1,float one is invalid,false,false,false,true,true,true
+enum,enum with [true] does not match [1],[true] is valid,true,true,true,true,true,true
+enum,enum with [true] does not match [1],[1] is invalid,false,false,false,true,true,true
+enum,enum with [true] does not match [1],[1.0] is invalid,false,false,false,true,true,true
+enum,enum with 0 does not match false,false is invalid,false,false,false,true,true,true
+enum,enum with 0 does not match false,integer zero is valid,true,true,true,true,true,true
+enum,enum with 0 does not match false,float zero is valid,true,true,true,true,true,true
+enum,enum with 0 does not match false,negative integer zero is valid,true,true,true,true,true,true
+enum,enum with 0 does not match false,negative float zero is valid,true,true,true,true,true,true
+enum,enum with [0] does not match [false],[false] is invalid,false,false,false,true,true,true
+enum,enum with [0] does not match [false],[0] is valid,true,true,true,true,true,true
+enum,enum with [0] does not match [false],[0.0] is valid,true,true,true,true,true,true
+enum,enum with 1 does not match true,true is invalid,false,false,false,true,true,true
+enum,enum with 1 does not match true,integer one is valid,true,true,true,true,true,true
+enum,enum with 1 does not match true,float one is valid,true,true,true,true,true,true
+enum,enum with [1] does not match [true],[true] is invalid,false,false,false,true,true,true
+enum,enum with [1] does not match [true],[1] is valid,true,true,true,true,true,true
+enum,enum with [1] does not match [true],[1.0] is valid,true,true,true,true,true,true
+enum,nul characters in strings,match string with nul,true,true,true,true,true,true
+enum,nul characters in strings,do not match string lacking nul,false,false,false,true,true,true
+enum,empty enum,string is invalid,false,false,false,true,true,true
+enum,empty enum,number is invalid,false,false,false,true,true,true
+enum,empty enum,null is invalid,false,false,false,true,true,true
+enum,empty enum,object is invalid,false,false,false,true,true,true
+enum,empty enum,array is invalid,false,false,false,true,true,true
+enum,empty enum,boolean is invalid,false,false,false,true,true,true
+enum,characters with the same visual representation but different codepoint,character uses the same codepoint,true,true,true,true,true,true
+enum,characters with the same visual representation but different codepoint,character looks the same but uses a different codepoint,false,false,false,true,true,true
+enum,"characters with the same visual representation, but different number of codepoints",character uses the same codepoint,true,true,true,true,true,true
+enum,"characters with the same visual representation, but different number of codepoints",character looks the same but uses combining marks,false,false,false,true,true,true
+enum,enum alongside type,a listed integer is valid,true,true,true,true,true,true
+enum,enum alongside type,an unlisted integer is invalid,false,false,false,true,true,true
+const,const validation,same value is valid,true,true,true,true,true,true
+const,const validation,another value is invalid,false,false,false,true,true,true
+const,const validation,another type is invalid,false,false,false,true,true,true
+const,const with object,same object is valid,true,true,true,true,true,true
+const,const with object,same object with different property order is valid,true,true,true,true,true,true
+const,const with object,another object is invalid,false,false,false,true,true,true
+const,const with object,another type is invalid,false,false,false,true,true,true
+const,const with array,same array is valid,true,true,true,true,true,true
+const,const with array,another array item is invalid,false,false,false,true,true,true
+const,const with array,array with additional items is invalid,false,false,false,true,true,true
+const,const with null,null is valid,true,true,true,true,true,true
+const,const with null,not null is invalid,false,false,false,true,true,true
+const,const with false does not match 0,false is valid,true,true,true,true,true,true
+const,const with false does not match 0,integer zero is invalid,false,false,false,true,true,true
+const,const with false does not match 0,float zero is invalid,false,false,false,true,true,true
+const,const with true does not match 1,true is valid,true,true,true,true,true,true
+const,const with true does not match 1,integer one is invalid,false,false,false,true,true,true
+const,const with true does not match 1,float one is invalid,false,false,false,true,true,true
+const,const with [false] does not match [0],[false] is valid,true,true,true,true,true,true
+const,const with [false] does not match [0],[0] is invalid,false,false,false,true,true,true
+const,const with [false] does not match [0],[0.0] is invalid,false,false,false,true,true,true
+const,const with [true] does not match [1],[true] is valid,true,true,true,true,true,true
+const,const with [true] does not match [1],[1] is invalid,false,false,false,true,true,true
+const,const with [true] does not match [1],[1.0] is invalid,false,false,false,true,true,true
+const,"const with {""a"": false} does not match {""a"": 0}","{""a"": false} is valid",true,true,true,true,true,true
+const,"const with {""a"": false} does not match {""a"": 0}","{""a"": 0} is invalid",false,false,false,true,true,true
+const,"const with {""a"": false} does not match {""a"": 0}","{""a"": 0.0} is invalid",false,false,false,true,true,true
+const,"const with {""a"": true} does not match {""a"": 1}","{""a"": true} is valid",true,true,true,true,true,true
+const,"const with {""a"": true} does not match {""a"": 1}","{""a"": 1} is invalid",false,false,false,true,true,true
+const,"const with {""a"": true} does not match {""a"": 1}","{""a"": 1.0} is invalid",false,false,false,true,true,true
+const,const with 0 does not match other zero-like types,false is invalid,false,false,false,true,true,true
+const,const with 0 does not match other zero-like types,integer zero is valid,true,true,true,true,true,true
+const,const with 0 does not match other zero-like types,float zero is valid,true,true,true,true,true,true
+const,const with 0 does not match other zero-like types,negative integer zero is valid,true,true,true,true,true,true
+const,const with 0 does not match other zero-like types,negative float zero is valid,true,true,true,true,true,true
+const,const with 0 does not match other zero-like types,empty object is invalid,false,false,false,true,true,true
+const,const with 0 does not match other zero-like types,empty array is invalid,false,false,false,true,true,true
+const,const with 0 does not match other zero-like types,empty string is invalid,false,false,false,true,true,true
+const,const with 1 does not match true,true is invalid,false,false,false,true,true,true
+const,const with 1 does not match true,integer one is valid,true,true,true,true,true,true
+const,const with 1 does not match true,float one is valid,true,true,true,true,true,true
+const,const with -2.0 matches integer and float types,integer -2 is valid,true,true,true,true,true,true
+const,const with -2.0 matches integer and float types,integer 2 is invalid,false,false,false,true,true,true
+const,const with -2.0 matches integer and float types,float -2.0 is valid,true,true,true,true,true,true
+const,const with -2.0 matches integer and float types,float 2.0 is invalid,false,false,false,true,true,true
+const,const with -2.0 matches integer and float types,float -2.00001 is invalid,false,false,false,true,true,true
+const,float and integers are equal up to 64-bit representation limits,integer is valid,true,true,true,true,true,true
+const,float and integers are equal up to 64-bit representation limits,integer minus one is invalid,false,false,false,true,true,true
+const,float and integers are equal up to 64-bit representation limits,float is valid,true,true,true,true,true,true
+const,float and integers are equal up to 64-bit representation limits,float minus one is invalid,false,false,false,true,true,true
+const,nul characters in strings,match string with nul,true,true,true,true,true,true
+const,nul characters in strings,do not match string lacking nul,false,false,false,true,true,true
+const,characters with the same visual representation but different codepoint,character uses the same codepoint,true,true,true,true,true,true
+const,characters with the same visual representation but different codepoint,character looks the same but uses a different codepoint,false,false,false,true,true,true
+const,"characters with the same visual representation, but different number of codepoints",character uses the same codepoint,true,true,true,true,true,true
+const,"characters with the same visual representation, but different number of codepoints",character looks the same but uses combining marks,false,false,false,true,true,true
+minLength,minLength validation,longer is valid,true,true,true,true,true,true
+minLength,minLength validation,exact length is valid,true,true,true,true,true,true
+minLength,minLength validation,too short is invalid,false,false,false,true,true,true
+minLength,minLength validation,ignores non-strings,true,true,true,true,true,true
+minLength,minLength validation,one grapheme is not long enough,false,false,false,true,true,true
+maxLength,maxLength validation,shorter is valid,true,true,true,true,true,true
+maxLength,maxLength validation,exact length is valid,true,true,true,true,true,true
+maxLength,maxLength validation,too long is invalid,false,false,false,true,true,true
+maxLength,maxLength validation,ignores non-strings,true,true,true,true,true,true
+maxLength,maxLength validation,two graphemes is long enough,true,true,true,true,true,true
+minimum,minimum validation,above the minimum is valid,true,true,true,true,true,true
+minimum,minimum validation,boundary point is valid,true,true,true,true,true,true
+minimum,minimum validation,below the minimum is invalid,false,false,false,true,true,true
+minimum,minimum validation,ignores non-numbers,true,true,true,true,true,true
+minimum,minimum validation with signed integer,negative above the minimum is valid,true,true,true,true,true,true
+minimum,minimum validation with signed integer,positive above the minimum is valid,true,true,true,true,true,true
+minimum,minimum validation with signed integer,boundary point is valid,true,true,true,true,true,true
+minimum,minimum validation with signed integer,boundary point with float is valid,true,true,true,true,true,true
+minimum,minimum validation with signed integer,float below the minimum is invalid,false,false,false,true,true,true
+minimum,minimum validation with signed integer,int below the minimum is invalid,false,false,false,true,true,true
+minimum,minimum validation with signed integer,ignores non-numbers,true,true,true,true,true,true
+minimum,exclusiveMinimum validation,above the exclusiveMinimum is valid,true,true,true,true,true,true
+minimum,exclusiveMinimum validation,boundary point is invalid,false,false,false,true,true,true
+minimum,exclusiveMinimum validation,below the exclusiveMinimum is invalid,false,false,false,true,true,true
+minimum,exclusiveMinimum validation,ignores non-numbers,true,true,true,true,true,true
+maximum,maximum validation,below the maximum is valid,true,true,true,true,true,true
+maximum,maximum validation,boundary point is valid,true,true,true,true,true,true
+maximum,maximum validation,above the maximum is invalid,false,false,false,true,true,true
+maximum,maximum validation,ignores non-numbers,true,true,true,true,true,true
+maximum,maximum validation with unsigned integer,below the maximum is valid,true,true,true,true,true,true
+maximum,maximum validation with unsigned integer,boundary point integer is valid,true,true,true,true,true,true
+maximum,maximum validation with unsigned integer,boundary point float is valid,true,true,true,true,true,true
+maximum,maximum validation with unsigned integer,above the maximum is invalid,false,false,false,true,true,true
+maximum,exclusiveMaximum validation,below the exclusiveMaximum is valid,true,true,true,true,true,true
+maximum,exclusiveMaximum validation,boundary point is invalid,false,false,false,true,true,true
+maximum,exclusiveMaximum validation,above the exclusiveMaximum is invalid,false,false,false,true,true,true
+maximum,exclusiveMaximum validation,ignores non-numbers,true,true,true,true,true,true
+maximum,exclusiveMaximum alongside a larger maximum,below both is valid,true,true,true,true,true,true
+maximum,exclusiveMaximum alongside a larger maximum,below maximum but not below exclusiveMaximum is invalid,false,false,false,true,true,true
+items,a schema given for items,valid items,true,true,true,true,true,true
+items,a schema given for items,wrong type of items,false,false,false,true,true,true
+items,a schema given for items,ignores non-arrays,true,true,true,true,true,true
+items,a schema given for items,JavaScript pseudo-array is valid,true,true,true,true,true,true
+items,items with boolean schema (true),any array is valid,true,true,true,true,true,true
+items,items with boolean schema (true),empty array is valid,true,true,true,true,true,true
+items,items with boolean schema (false),any non-empty array is invalid,false,false,false,true,true,true
+items,items with boolean schema (false),empty array is valid,true,true,true,true,true,true
+items,nested items,valid nested array,true,true,true,true,true,true
+items,nested items,nested array with invalid type,false,false,false,true,true,true
+items,nested items,not deep enough,false,false,false,true,true,true
+items,items with null instance elements,allows null elements,true,true,true,true,true,true
+minItems,minItems validation,longer is valid,true,true,true,true,true,true
+minItems,minItems validation,exact length is valid,true,true,true,true,true,true
+minItems,minItems validation,too short is invalid,false,false,false,true,true,true
+minItems,minItems validation,ignores non-arrays,true,true,true,true,true,true
+maxItems,maxItems validation,shorter is valid,true,true,true,true,true,true
+maxItems,maxItems validation,exact length is valid,true,true,true,true,true,true
+maxItems,maxItems validation,too long is invalid,false,false,false,true,true,true
+maxItems,maxItems validation,ignores non-arrays,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,unique array of integers is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,non-unique array of integers is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,non-unique array of more than two integers is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,numbers are unique if mathematically unequal,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,zero and negative zero are not unique,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,zero and negative integer zero are not unique,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,zero and negative zero in objects are not unique,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,false is not equal to zero,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,true is not equal to one,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,unique array of strings is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,non-unique array of strings is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,unique array of objects is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,non-unique array of objects is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,property order of array of objects is ignored,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,unique array of nested objects is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,non-unique array of nested objects is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,unique array of arrays is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,non-unique array of arrays is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,non-unique array of more than two arrays is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,[1] and [true] are unique,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,[0] and [false] are unique,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,nested [1] and [true] are unique,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,nested [0] and [false] are unique,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,unique heterogeneous types are valid,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,non-unique heterogeneous types are invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,different objects are unique,true,true,true,true,true,true
+uniqueItems,uniqueItems validation,objects are non-unique despite key order,false,false,false,true,true,true
+uniqueItems,uniqueItems validation,"{""a"": false} and {""a"": 0} are unique",true,true,true,true,true,true
+uniqueItems,uniqueItems validation,"{""a"": true} and {""a"": 1} are unique",true,true,true,true,true,true
+uniqueItems,uniqueItems validation,ignores objects with repeated property values,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,unique array of integers is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,non-unique array of integers is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,numbers are unique if mathematically unequal,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,zero and negative zero are not unique,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,zero and negative integer zero are not unique,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,zero and negative zero in objects are not unique,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,false is not equal to zero,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,true is not equal to one,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,unique array of objects is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,non-unique array of objects is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,unique array of nested objects is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,non-unique array of nested objects is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,unique array of arrays is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,non-unique array of arrays is valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,unique heterogeneous types are valid,true,true,true,true,true,true
+uniqueItems,uniqueItems=false validation,non-unique heterogeneous types are valid,true,true,true,true,true,true
+uniqueItems,uniqueItems with strings that are JavaScript object property names,repeated __proto__ is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems with strings that are JavaScript object property names,repeated toString is invalid,false,false,false,true,true,true
+uniqueItems,uniqueItems with strings that are JavaScript object property names,distinct property names are valid,true,true,true,true,true,true
+minProperties,minProperties validation,longer is valid,true,true,true,true,true,true
+minProperties,minProperties validation,exact length is valid,true,true,true,true,true,true
+minProperties,minProperties validation,too short is invalid,false,false,false,true,true,true
+minProperties,minProperties validation,ignores arrays,true,true,true,true,true,true
+minProperties,minProperties validation,ignores strings,true,true,true,true,true,true
+minProperties,minProperties validation,ignores other non-objects,true,true,true,true,true,true
+minProperties,minProperties validation,ignores null,true,true,true,true,true,true
+minProperties,minProperties validation,ignores booleans,true,true,true,true,true,true
+maxProperties,maxProperties validation,shorter is valid,true,true,true,true,true,true
+maxProperties,maxProperties validation,exact length is valid,true,true,true,true,true,true
+maxProperties,maxProperties validation,too long is invalid,false,false,false,true,true,true
+maxProperties,maxProperties validation,ignores arrays,true,true,true,true,true,true
+maxProperties,maxProperties validation,ignores strings,true,true,true,true,true,true
+maxProperties,maxProperties validation,ignores other non-objects,true,true,true,true,true,true
+maxProperties,maxProperties = 0 means the object is empty,no properties is valid,true,true,true,true,true,true
+maxProperties,maxProperties = 0 means the object is empty,one property is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'true',number is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'true',string is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'true',boolean true is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'true',boolean false is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'true',null is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'true',object is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'true',empty object is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'true',array is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'true',empty array is valid,true,true,true,true,true,true
+boolean_schema,boolean schema 'false',number is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'false',string is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'false',boolean true is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'false',boolean false is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'false',null is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'false',object is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'false',empty object is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'false',array is invalid,false,false,false,true,true,true
+boolean_schema,boolean schema 'false',empty array is invalid,false,false,false,true,true,true

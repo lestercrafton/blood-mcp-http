@@ -14,9 +14,10 @@ import time
 from typing import Any
 
 SERVER_NAME = "blood-mcp-http"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 MAX_LINE_BYTES = 1_048_576
 MAX_BACKEND_LINE_BYTES = 4_194_304
+MAX_JSON_DEPTH = 128
 RATE_LIMIT_MAX_CALLS = 60
 RATE_LIMIT_WINDOW_SEC = 10.0
 SUBPROCESS_TIMEOUT_SEC = 10.0
@@ -114,6 +115,26 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _check_json_depth(value: Any, max_depth: int = MAX_JSON_DEPTH) -> None:
+    if not isinstance(value, (dict, list)):
+        return
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"JSON nesting depth exceeds {max_depth}.")
+        if isinstance(cur, dict):
+            nxt = depth + 1
+            for child in cur.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, nxt))
+        else:
+            nxt = depth + 1
+            for child in cur:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, nxt))
+
+
 def parse_strict_json_bytes(raw: bytes) -> Any:
     try:
         text = raw.decode("utf-8")
@@ -121,11 +142,16 @@ def parse_strict_json_bytes(raw: bytes) -> Any:
         raise ValueError("Invalid UTF-8 in JSON input.") from exc
     if not text.strip():
         raise ValueError("Empty JSON input.")
-    return json.loads(
-        text,
-        object_pairs_hook=_unique_keys,
-        parse_constant=_reject_constant,
-    )
+    try:
+        parsed = json.loads(
+            text,
+            object_pairs_hook=_unique_keys,
+            parse_constant=_reject_constant,
+        )
+    except RecursionError as exc:
+        raise ValueError(f"JSON nesting depth exceeds {MAX_JSON_DEPTH}.") from exc
+    _check_json_depth(parsed, MAX_JSON_DEPTH)
+    return parsed
 
 
 def sanitize_error_text(msg: object) -> str:

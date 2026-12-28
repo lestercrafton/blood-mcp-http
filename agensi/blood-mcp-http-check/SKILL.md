@@ -1,7 +1,7 @@
 ---
 name: blood-mcp-http-check
 description: Verify MCP Streamable HTTP (2025-03-26 through 2026-07-28) requests, security headers, strict JSON-RPC 2.0 payloads, io.modelcontextprotocol/tasks transitions, and JSON Schema arguments offline without network calls.
-version: 0.1.0
+version: 0.2.0
 license: MIT OR Apache-2.0
 ---
 
@@ -38,7 +38,7 @@ Required invariants enforced:
 - **Transport & Security**: `/mcp` path check (`404`), `GET`/`POST`/`DELETE` method allow-list (`405`), strict loopback `Host` & `Origin` authority validation (`403`), `Content-Length` + `1 MiB` payload cap (`400`/`413`), `Content-Type: application/json` (`415`), and `Accept` negotiation rejecting `q=0` and bare `*/*` (`406`).
 - **Version-Aware JSON-RPC 2.0**: strict RFC 8259 parsing rejecting duplicate keys (including `\uXXXX` escapes), `NaN`/`Infinity`, trailing tokens, and invalid IDs (`-32700`/`-32600`); batching permitted only in `2025-03-26` and forbidden in `>= 2025-06-18`; `MCP-Protocol-Version` header required for `>= 2025-06-18`.
 - **Tasks & Subscriptions**: monotonic `submitted -> working -> input_required -> completed|failed|cancelled` state machine with terminal lock-in, cross-session task isolation, `tasks/result` disabled in `2026-07-28` (`-32601`), and `subscriptions/listen` SSE framing (`id:`, `event:`, `data:`) with `Last-Event-ID` replay.
-- **JSON Schema Subset**: validates `type`, `required`, `properties`, `additionalProperties`, `enum`, `minLength`/`maxLength`, `minimum`/`maximum`, and `items` without boolean/integer confusion.
+- **JSON Schema Subset (Draft 2020-12)**: validates `type` (including `1.0`/`1e2` integers), `required`, `properties`, `additionalProperties` (bool or subschema), `enum`, `const` (including `null`), `minLength`/`maxLength`, `minimum`/`maximum`, `exclusiveMinimum`/`exclusiveMaximum`, `items`, `minItems`/`maxItems`/`uniqueItems`, `minProperties`/`maxProperties`, and boolean schemas (`true`/`false`), plus 128-level nesting depth rejection (catching `RecursionError` cleanly).
 
 Exit codes:
 - `0`: All verified requests passed (`PASS`).

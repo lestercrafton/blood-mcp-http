@@ -10,6 +10,7 @@ pub const MAX_SESSIONS: u64 = 1024u64
 pub const MAX_TASKS_PER_SESSION: u64 = 256u64
 pub const MAX_SUBSCRIPTIONS_PER_SESSION: u64 = 64u64
 pub const MAX_SCHEMA_DEPTH: u64 = 128u64
+pub const MAX_JSON_DEPTH: u64 = 128u64
 
 pub const PROTO_2025_03_26: str = "2025-03-26"
 pub const PROTO_2025_06_18: str = "2025-06-18"

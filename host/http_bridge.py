@@ -20,6 +20,7 @@ from typing import Any
 
 MAX_PAYLOAD_BYTES = 1_048_576
 MAX_BACKEND_LINE_BYTES = 4_194_304
+MAX_JSON_DEPTH = 128
 SUBPROCESS_TIMEOUT_SEC = 10.0
 
 _PATH_LIKE_RE = re.compile(r"(?:[A-Za-z]:)?(?:[/\\][^/\s\"']+){2,}")
@@ -56,6 +57,27 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _check_json_depth(value: Any, max_depth: int = MAX_JSON_DEPTH) -> None:
+    """Iteratively reject JSON nesting deeper than max_depth (0-based root container)."""
+    if not isinstance(value, (dict, list)):
+        return
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"JSON nesting depth exceeds {max_depth}.")
+        if isinstance(cur, dict):
+            nxt = depth + 1
+            for child in cur.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, nxt))
+        else:
+            nxt = depth + 1
+            for child in cur:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, nxt))
+
+
 def parse_strict_json_bytes(raw: bytes) -> Any:
     try:
         text = raw.decode("utf-8")
@@ -63,11 +85,16 @@ def parse_strict_json_bytes(raw: bytes) -> Any:
         raise ValueError("Invalid UTF-8 in JSON input.") from exc
     if not text.strip():
         raise ValueError("Empty JSON input.")
-    return json.loads(
-        text,
-        object_pairs_hook=_unique_keys,
-        parse_constant=_reject_constant,
-    )
+    try:
+        parsed = json.loads(
+            text,
+            object_pairs_hook=_unique_keys,
+            parse_constant=_reject_constant,
+        )
+    except RecursionError as exc:
+        raise ValueError(f"JSON nesting depth exceeds {MAX_JSON_DEPTH}.") from exc
+    _check_json_depth(parsed, MAX_JSON_DEPTH)
+    return parsed
 
 
 def validate_loopback_host(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -98,6 +125,7 @@ class BloodWorker:
         self._timeout_sec = timeout_sec
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
+        self._sel: selectors.BaseSelector | None = None
         self._rx_buf = bytearray()
         self._respawn_count = 0
         self._closed = False
@@ -122,6 +150,13 @@ class BloodWorker:
             self._terminate_proc_locked(force_kill=False)
 
     def _terminate_proc_locked(self, force_kill: bool) -> None:
+        sel = self._sel
+        self._sel = None
+        if sel is not None:
+            try:
+                sel.close()
+            except OSError:
+                pass
         proc = self._proc
         self._proc = None
         self._rx_buf.clear()
@@ -180,6 +215,10 @@ class BloodWorker:
             raise WorkerUnavailableError("Failed to start protocol worker.") from exc
         self._proc = proc
         self._rx_buf.clear()
+        if proc.stdout is not None:
+            sel = selectors.DefaultSelector()
+            sel.register(proc.stdout.fileno(), selectors.EVENT_READ)
+            self._sel = sel
         return proc
 
     def _ensure_proc_locked(self, count_dead_as_respawn: bool = True) -> subprocess.Popen[bytes]:
@@ -197,33 +236,33 @@ class BloodWorker:
         if proc.stdout is None:
             raise WorkerUnavailableError("Worker output stream unavailable.")
         fd = proc.stdout.fileno()
+        sel = self._sel
+        if sel is None:
+            sel = selectors.DefaultSelector()
+            sel.register(fd, selectors.EVENT_READ)
+            self._sel = sel
         deadline = time.monotonic() + self._timeout_sec
-        sel = selectors.DefaultSelector()
-        sel.register(fd, selectors.EVENT_READ)
-        try:
-            while True:
-                nl_idx = self._rx_buf.find(b"\n")
-                if nl_idx != -1:
-                    line = bytes(self._rx_buf[:nl_idx])
-                    del self._rx_buf[: nl_idx + 1]
-                    return line
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    raise TimeoutError("Worker read timed out.")
-                events = sel.select(timeout=remaining)
-                if not events:
-                    raise TimeoutError("Worker read timed out.")
-                try:
-                    chunk = os.read(fd, 65536)
-                except OSError as exc:
-                    raise WorkerUnavailableError("Worker read failed.") from exc
-                if not chunk:
-                    raise WorkerUnavailableError("Worker exited unexpectedly.")
-                self._rx_buf.extend(chunk)
-                if len(self._rx_buf) > MAX_BACKEND_LINE_BYTES:
-                    raise WorkerUnavailableError("Worker response exceeded size limit.")
-        finally:
-            sel.close()
+        while True:
+            nl_idx = self._rx_buf.find(b"\n")
+            if nl_idx != -1:
+                line = bytes(self._rx_buf[:nl_idx])
+                del self._rx_buf[: nl_idx + 1]
+                return line
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError("Worker read timed out.")
+            events = sel.select(timeout=remaining)
+            if not events:
+                raise TimeoutError("Worker read timed out.")
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError as exc:
+                raise WorkerUnavailableError("Worker read failed.") from exc
+            if not chunk:
+                raise WorkerUnavailableError("Worker exited unexpectedly.")
+            self._rx_buf.extend(chunk)
+            if len(self._rx_buf) > MAX_BACKEND_LINE_BYTES:
+                raise WorkerUnavailableError("Worker response exceeded size limit.")
 
     def _recover_after_failure_locked(self, timed_out: bool) -> None:
         self._terminate_proc_locked(force_kill=timed_out)
@@ -315,6 +354,7 @@ class LoopbackHTTPServer(ThreadingHTTPServer):
 
 class McpHttpBridgeHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
     server: LoopbackHTTPServer
 
     def log_message(self, format: str, *args: Any) -> None:

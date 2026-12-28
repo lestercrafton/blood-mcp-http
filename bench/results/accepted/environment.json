@@ -1,0 +1,38 @@
+{
+  "hardware": "Apple M3 Max",
+  "cpus": 16,
+  "memory_gib": 48.0,
+  "os": "macOS 15.8.2 (24H232)",
+  "runtimes": {
+    "blood": "blood 0.0.21 (#6a1e4800, store vintage #84dcf744)",
+    "python": "Python 3.13.1",
+    "node": "v25.4.0"
+  },
+  "upstreams": {
+    "mcp_conformance": {
+      "repo": "modelcontextprotocol/conformance",
+      "commit": "@modelcontextprotocol/conformance@0.2.0",
+      "license": "MIT"
+    },
+    "json_schema_test_suite": {
+      "repo": "json-schema-org/JSON-Schema-Test-Suite",
+      "commit": "5010d028b8ad",
+      "license": "MIT"
+    },
+    "json_testsuite": {
+      "repo": "nst/JSONTestSuite",
+      "commit": "1ef36fa01286",
+      "license": "MIT"
+    },
+    "mcp_sdk": {
+      "repo": "modelcontextprotocol/typescript-sdk",
+      "commit": "@modelcontextprotocol/sdk@1.32.3",
+      "license": "MIT"
+    },
+    "nativejson_twitter": {
+      "repo": "miloyip/nativejson-benchmark",
+      "commit": "478d5727c2a4",
+      "license": "MIT"
+    }
+  }
+}

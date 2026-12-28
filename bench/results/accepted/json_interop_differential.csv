@@ -1,0 +1,9 @@
+case_id,blood_json_guard,http_bridge,mcp_stdio,agensi_skill,python_stdlib,node_v8
+dup_key_diff_vals,reject,reject,reject,reject,accept,accept
+dup_key_same_val,reject,reject,reject,reject,accept,accept
+dup_key_unicode_escape,reject,reject,reject,reject,accept,accept
+const_nan,reject,reject,reject,reject,accept,reject
+const_inf,reject,reject,reject,reject,accept,reject
+const_neg_inf,reject,reject,reject,reject,accept,reject
+trailing_tokens,reject,reject,reject,reject,reject,reject
+deep_nesting_dos,reject,reject,reject,reject,accept,accept

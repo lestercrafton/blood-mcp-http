@@ -48,25 +48,30 @@ Inspection of `core/src/*.blood` and `cli/src/cli.blood` identified four main ho
 - **`core/src/engine.blood`**: Added reusable `priv scratch: std.bytes.Bytes` to `McpHttpEngine`, added `make_jsonrpc_result_body_into` / `make_jsonrpc_error_body_into` / `make_http_error_body_into` + direct scratch serialization for synchronous tool results and `2025-03-26` batches, and introduced an in-place `std.Map.with_value_mut` fast path for rate-limiting and non-mutating single-request RPCs (`ping`, `tools/list`, `echo_validated`, notifications, etc.) avoiding `Map.remove` + `Map.insert`.
 - **`cli/src/cli.blood`**: Added zero-alloc `write_session_http_response` writing directly into reusable `out_buf` and made `parse_session_command` single-pass using `Cursor.new(raw)` + `!obj.at_end()`.
 
+### Optimization 3 (`v0.2.0`): Single-Pass JSON Guard, Draft 2020-12 Fixes & Persistent Bridge Selector
+- **`core/src/json_guard.blood`**: Removed the redundant `check_single_doc` pre-pass from `validate_json_with_limit` using a single `mut root: Cursor` traversal with `MAX_JSON_DEPTH = 128` enforcement.
+- **`core/src/schema.blood`**: Fixed `"const": null` (scanning fields directly instead of `opt_field`), Draft 2020-12 integer checks (`1.0`, `1e2`), and added `const`, `exclusiveMinimum`, `exclusiveMaximum`, `minItems`, `maxItems`, `uniqueItems` (using `while` loop to avoid `#4872`), `minProperties`, and `maxProperties`.
+- **`host/http_bridge.py`, `mcp_stdio.py`, `agensi/.../mcp_http_verify.py`, `bench/baseline.py`**: Caught `RecursionError` cleanly to eliminate a DoS crash exposed by `nst/JSONTestSuite` (`340/340` parity, `0` crashes). Added `disable_nagle_algorithm = True` and persistent `selectors.DefaultSelector` in `host/http_bridge.py`.
+
 ---
 
-## Step 3: Before -> Intermediate -> After Optimization Measurements (`--release --opt 3`)
+## Step 3: Before -> `v0.1.0` -> `v0.2.0` Final Measurements (`--release --opt 3`)
 
 Measured with `python3 -I bench/run_bench.py` (3 trials x 500 items, 5 warmup items; values are medians across 3 trials):
 
-| Runner | Metric | Before | After Opt 1 | After Opt 2 (Final) | Total Delta (Before -> Final) |
+| Runner | Metric | Before | `v0.1.0` (Opt 2) | `v0.2.0` (Opt 3 Final) | Total Delta (Before -> Final) |
 |---|---|---:|---:|---:|---:|
-| `blood_session` | Median p50 latency | `0.0230 ms` | `0.0209 ms` | `0.0209 ms` | **-9.1%** |
-| `blood_session` | p95 latency | `0.0393 ms` | `0.0357 ms` | `0.0332 ms` | **-15.5%** |
-| `blood_session` | p99 latency | `0.0517 ms` | `0.0529 ms` | `0.0471 ms` | **-8.9%** |
-| `blood_session` | Total wall time (500 reqs) | `12.43 ms` | `11.35 ms` | `11.12 ms` | **-10.5%** |
-| `blood_session` | Throughput | `40,237.1 req/s` | `44,038.5 req/s` | `44,960.7 req/s` | **+11.7% throughput** |
-| `blood_http_bridge` | Median p50 latency | `0.1343 ms` | `0.1268 ms` | `0.1207 ms` | **-10.1%** |
-| `blood_http_bridge` | p95 latency | `0.2024 ms` | `0.1874 ms` | `0.1916 ms` | **-5.3%** |
-| `blood_http_bridge` | p99 latency | `0.2345 ms` | `0.2191 ms` | `0.2222 ms` | **-5.2%** |
-| `blood_http_bridge` | Total wall time (500 reqs) | `70.61 ms` | `67.07 ms` | `64.47 ms` | **-8.7%** |
-| `blood_http_bridge` | Throughput | `7,080.8 req/s` | `7,454.9 req/s` | `7,756.0 req/s` | **+9.5% throughput** |
-| `blood_oneshot` | Median p50 latency | `2.6920 ms` | `2.0963 ms` | `2.1305 ms` | **-20.9%** (`fork`/`execve` bound) |
+| `blood_session` | Median p50 latency | `0.0230 ms` | `0.0209 ms` | **`0.0196 ms`** | **-14.8%** |
+| `blood_session` | p95 latency | `0.0393 ms` | `0.0332 ms` | **`0.0302 ms`** | **-23.2%** |
+| `blood_session` | p99 latency | `0.0517 ms` | `0.0471 ms` | **`0.0399 ms`** | **-22.8%** |
+| `blood_session` | Total wall time (500 reqs) | `12.43 ms` | `11.12 ms` | **`10.48 ms`** | **-15.7%** |
+| `blood_session` | Throughput | `40,237.1 req/s` | `44,960.7 req/s` | **`47,708.4 req/s`** | **+18.6% throughput** |
+| `blood_http_bridge` | Median p50 latency | `0.1343 ms` | `0.1207 ms` | **`0.1166 ms`** | **-13.2%** |
+| `blood_http_bridge` | p95 latency | `0.2024 ms` | `0.1916 ms` | **`0.1545 ms`** | **-23.7%** |
+| `blood_http_bridge` | p99 latency | `0.2345 ms` | `0.2222 ms` | **`0.1837 ms`** | **-21.7%** |
+| `blood_http_bridge` | Total wall time (500 reqs) | `70.61 ms` | `64.47 ms` | **`60.32 ms`** | **-14.6%** |
+| `blood_http_bridge` | Throughput | `7,080.8 req/s` | `7,756.0 req/s` | **`8,289.0 req/s`** | **+17.1% throughput** |
+| `blood_oneshot` | Median p50 latency | `2.6920 ms` | `2.1305 ms` | **`1.9156 ms`** | **-28.8%** (`fork`/`execve` bound) |
 
 ---
 
@@ -76,20 +81,20 @@ Reproduced offline from `bench/results/trial_{1,2,3}.csv` and `bench/results/env
 
 | Runner | Mean (ms) | Median p50 (ms) | p95 (ms) | p99 (ms) | Total (ms) | Req/sec |
 |---|---:|---:|---:|---:|---:|---:|
-| `blood_session` | `0.0222` | `0.0209` | `0.0332` | `0.0471` | `11.12` | `44,960.7` |
-| `blood_oneshot` | `2.1913` | `2.1305` | `2.7201` | `3.0036` | `1,095.63` | `456.4` |
-| `blood_http_bridge` | `0.1289` | `0.1207` | `0.1916` | `0.2222` | `64.47` | `7,756.0` |
-| `python_session` | `0.0623` | `0.0603` | `0.0838` | `0.1069` | `31.17` | `16,043.1` |
-| `python_oneshot` | `57.0554` | `53.1605` | `63.1151` | `74.3042` | `28,527.70` | `17.5` |
-| `python_http` | `0.1198` | `0.1130` | `0.1757` | `0.2122` | `59.88` | `8,350.1` |
-| `node_session` | `0.0552` | `0.0508` | `0.0831` | `0.1422` | `27.58` | `18,132.1` |
-| `node_oneshot` | `83.4327` | `82.8616` | `90.4084` | `94.5860` | `41,716.35` | `12.0` |
-| `node_http` | `0.0958` | `0.0824` | `0.1645` | `0.2528` | `47.89` | `10,439.7` |
+| `blood_session` | `0.0210` | `0.0196` | `0.0302` | `0.0399` | `10.48` | `47,708.4` |
+| `blood_oneshot` | `1.9753` | `1.9156` | `2.5537` | `3.0419` | `987.65` | `506.3` |
+| `blood_http_bridge` | `0.1206` | `0.1166` | `0.1545` | `0.1837` | `60.32` | `8,289.0` |
+| `python_session` | `0.0591` | `0.0570` | `0.0818` | `0.0985` | `29.53` | `16,933.8` |
+| `python_oneshot` | `48.2533` | `47.7086` | `52.9569` | `54.9129` | `24,126.65` | `20.7` |
+| `python_http` | `0.1149` | `0.1111` | `0.1616` | `0.1980` | `57.45` | `8,703.2` |
+| `node_session` | `0.0590` | `0.0535` | `0.0954` | `0.1597` | `29.52` | `16,937.5` |
+| `node_oneshot` | `81.3498` | `80.7904` | `86.8505` | `88.5350` | `40,674.92` | `12.3` |
+| `node_http` | `0.0923` | `0.0825` | `0.1686` | `0.2327` | `46.15` | `10,834.1` |
 
 ### Blood Speedups (Median Throughput & p50 Ratio)
-- **`session`**: **2.80x** req/s vs Python (**2.88x** p50), **2.48x** req/s vs Node (**2.43x** p50)
-- **`oneshot`**: **26.04x** req/s vs Python (**24.95x** p50), **38.08x** req/s vs Node (**38.89x** p50)
-- **`http`**: **0.93x** req/s vs Python (**0.94x** p50), **0.74x** req/s vs Node (**0.68x** p50) (reflecting the extra Python `http_bridge.py` -> Blood pipe IPC hop that isolates `caps: []` Blood from `.Net`/`.Fs` and mitigates worker crashes)
+- **`session`**: **2.82x** req/s vs Python (**2.91x** p50), **2.82x** req/s vs Node (**2.73x** p50)
+- **`oneshot`**: **24.43x** req/s vs Python (**24.91x** p50), **41.18x** req/s vs Node (**42.18x** p50)
+- **`http`**: **0.95x** req/s vs Python (**0.95x** p50), **0.77x** req/s vs Node (**0.71x** p50) (reflecting the extra Python `http_bridge.py` -> Blood pipe IPC hop that isolates `caps: []` Blood from `.Net`/`.Fs` and mitigates worker crashes)
 
 ### Correctness, Determinism & Parity
 - **Within-runner determinism (all 3 trials)**: `4500/4500` (`100.00%`)

@@ -215,6 +215,26 @@ function checkNoDuplicateKeys(text) {
   if (i !== n) throw new Error("trailing tokens after JSON document");
 }
 
+function checkJsonDepth(value, maxDepth = MAX_SCHEMA_DEPTH) {
+  if (value === null || typeof value !== "object") return;
+  const stack = [[value, 0]];
+  while (stack.length > 0) {
+    const [cur, depth] = stack.pop();
+    if (depth > maxDepth) throw new Error(`JSON nesting depth exceeds ${maxDepth}`);
+    const nxt = depth + 1;
+    if (Array.isArray(cur)) {
+      for (let i = 0; i < cur.length; i++) {
+        if (cur[i] !== null && typeof cur[i] === "object") stack.push([cur[i], nxt]);
+      }
+    } else {
+      const vals = Object.values(cur);
+      for (let i = 0; i < vals.length; i++) {
+        if (vals[i] !== null && typeof vals[i] === "object") stack.push([vals[i], nxt]);
+      }
+    }
+  }
+}
+
 function parseStrictJsonStr(text, maxBytes = MAX_PAYLOAD_BYTES) {
   const byteLen = Buffer.byteLength(text, "utf8");
   if (byteLen > maxBytes) {
@@ -224,6 +244,7 @@ function parseStrictJsonStr(text, maxBytes = MAX_PAYLOAD_BYTES) {
     throw new Error("empty JSON input");
   }
   const val = JSON.parse(text);
+  checkJsonDepth(val, MAX_SCHEMA_DEPTH);
   checkNoDuplicateKeys(text);
   return val;
 }
@@ -244,6 +265,7 @@ function parseStrictJsonWithFrac(text, maxBytes = MAX_PAYLOAD_BYTES) {
     }
     return v;
   });
+  checkJsonDepth(val, MAX_SCHEMA_DEPTH);
   checkNoDuplicateKeys(text);
   return { val, idHasDot };
 }
@@ -1079,7 +1101,7 @@ class McpHttpEngine {
     return {
       protocolVersion: ver,
       capabilities: caps,
-      serverInfo: { name: "blood-mcp-http", version: "0.1.0" },
+      serverInfo: { name: "blood-mcp-http", version: "0.2.0" },
     };
   }
 

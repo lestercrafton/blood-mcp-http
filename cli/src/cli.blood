@@ -50,6 +50,30 @@ priv struct SessionSchemaInvalidResponse {
 }
 
 @derive(std.Json)
+priv struct SessionJsonValidResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub valid: bool,
+    pub detail: str,
+}
+
+@derive(std.Json)
+priv struct SessionJsonInvalidResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub valid: bool,
+    pub detail: str,
+}
+
+@derive(Copy, std.Json)
+priv struct SessionBenchJsonResponse {
+    pub ok: bool,
+    pub exit_code: u8,
+    pub valid: bool,
+    pub iterations: u64,
+}
+
+@derive(std.Json)
 priv struct SessionJsonRpcValidResponse {
     pub ok: bool,
     pub exit_code: u8,
@@ -970,6 +994,8 @@ priv enum SessionCommand {
     Http { req: core.HttpRequest },
     ValidateSchema { schema_json: str, instance_json: str },
     ValidateJsonRpc { protocol_version: str, payload_json: str },
+    ValidateJson { payload_json: str },
+    BenchValidateJson { payload_json: str, iterations: u64 },
     Notify { session_id: str, method: str, params_json: str, resource_uri: Option<str> },
     AdvanceTask { session_id: str, task_id: str, status: str, detail: Option<str> },
     Reset,
@@ -1010,6 +1036,7 @@ priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError
     // 1024: task_id
     // 2048: status
     // 4096: detail
+    // 8192: iterations
     let seen: u64 = 0u64
     let op_val: str = ""
     let req_opt: Option<core.HttpRequest> = .None
@@ -1024,6 +1051,7 @@ priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError
     let task_id_val: str = ""
     let status_val: str = ""
     let detail_opt: Option<str> = .None
+    let iterations_val: u64 = 1u64
 
     let obj = root
     loop {
@@ -1114,6 +1142,18 @@ priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError
                     }
                     seen = seen | 4096u64
                     detail_opt = expect_opt_str_cursor(f.value, raw, "detail")?
+                } else if f.key_eq("iterations") {
+                    if (seen & 8192u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: iterations" }
+                    }
+                    seen = seen | 8192u64
+                    iterations_val = try {
+                        f.value.as_u64()?
+                    } catch {
+                        b => {
+                            fail bad_json_detail(b, raw)
+                        }
+                    }
                 } else {
                     let ks = try {
                         f.key_str()?
@@ -1170,6 +1210,25 @@ priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError
             fail CliParseError.BadInput { detail: "missing required field for op=validate_jsonrpc: payload_json" }
         }
         SessionCommand.ValidateJsonRpc { protocol_version: pv_val, payload_json: payload_val }
+    } else if op_val == "validate_json" {
+        if (extra & (32u64 ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=validate_json" }
+        }
+        if (seen & 32u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=validate_json: payload_json" }
+        }
+        SessionCommand.ValidateJson { payload_json: payload_val }
+    } else if op_val == "bench_validate_json" {
+        if (extra & ((32u64 | 8192u64) ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
+            fail CliParseError.BadInput { detail: "unexpected field for op=bench_validate_json" }
+        }
+        if (seen & 32u64) == 0u64 {
+            fail CliParseError.BadInput { detail: "missing required field for op=bench_validate_json: payload_json" }
+        }
+        if (seen & 8192u64) == 0u64 || iterations_val == 0u64 || iterations_val > 10000u64 {
+            fail CliParseError.BadInput { detail: "iterations must be between 1 and 10000" }
+        }
+        SessionCommand.BenchValidateJson { payload_json: payload_val, iterations: iterations_val }
     } else if op_val == "notify" {
         let allowed = 64u64 | 128u64 | 256u64 | 512u64
         if (extra & (allowed ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
@@ -1606,6 +1665,66 @@ priv fn process_session_line(
                     write_json_line(payload, mut out_buf)
                 },
             }
+        },
+        .ValidateJson { payload_json } => {
+            let pbytes = std.bytes.of_str(payload_json)
+            let err_opt: Option<str> = try {
+                core.validate_json_strict(pbytes.view_of())?
+                .None
+            } catch {
+                e => .Some(core.ProtocolError.message(e))
+            }
+            match err_opt {
+                .None => {
+                    let payload = std.json.encode(SessionJsonValidResponse {
+                        ok: true,
+                        exit_code: 0u8,
+                        valid: true,
+                        detail: "ok",
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+                .Some(msg) => {
+                    let payload = std.json.encode(SessionJsonInvalidResponse {
+                        ok: false,
+                        exit_code: 1u8,
+                        valid: false,
+                        detail: msg,
+                    })
+                    write_json_line(payload, mut out_buf)
+                },
+            }
+        },
+        .BenchValidateJson { payload_json, iterations } => {
+            let pbytes = std.bytes.of_str(payload_json)
+            let pv = pbytes.view_of()
+            let all_valid = for _i in 0u64..iterations {
+                let ok_one = try {
+                    core.validate_json_strict(pv)?
+                    true
+                } catch {
+                    core.ProtocolError.InvalidJson { .. }
+                    | core.ProtocolError.SchemaViolation { .. }
+                    | core.ProtocolError.HttpSecurityError { .. }
+                    | core.ProtocolError.SessionError { .. }
+                    | core.ProtocolError.TaskTransitionError { .. }
+                    | core.ProtocolError.RateLimitExceeded { .. }
+                    | core.ProtocolError.PayloadTooLarge { .. }
+                    | core.ProtocolError.Overflow { .. } => false
+                }
+                if !ok_one {
+                    break false
+                }
+            } else {
+                true
+            }
+            let payload = std.json.encode(SessionBenchJsonResponse {
+                ok: all_valid,
+                exit_code: if all_valid { 0u8 } else { 1u8 },
+                valid: all_valid,
+                iterations: iterations,
+            })
+            write_json_line(payload, mut out_buf)
         },
         .Notify { session_id, method, params_json, resource_uri } => {
             let res: Result<u64, str> = try {
