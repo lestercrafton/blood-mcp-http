@@ -1,5 +1,7 @@
 # `blood-mcp-http`
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-lestercrafton-blood-mcp-http-5dab01e1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-lestercrafton-blood-mcp-http-5dab01e1)
+
 Zero-capability, linear-typed **MCP Streamable HTTP** (`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`) protocol engine, bounded CLI, loopback HTTP bridge, and stdio MCP server written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language (`v0.0.21` with `0.0.25`-compatible idioms), dual-licensed under **MIT OR Apache-2.0**.
 
 > **Status**: Experimental / Pre-alpha (built and verified on `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` on `macOS 15.8.2` arm64).
