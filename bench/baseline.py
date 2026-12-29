@@ -1042,7 +1042,7 @@ class McpHttpEngine:
         return {
             "protocolVersion": ver,
             "capabilities": caps,
-            "serverInfo": {"name": "blood-mcp-http", "version": "0.2.0"},
+            "serverInfo": {"name": "blood-mcp-http", "version": "0.3.0"},
         }
 
     def _dispatch_rpc_item(

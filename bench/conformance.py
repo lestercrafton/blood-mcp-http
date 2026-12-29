@@ -544,6 +544,9 @@ def run_suite_for_target(target_name: str, runner: SessionRunner | BridgeRunner)
             sid, init_obj, init_http = init_session(runner, ver)
             assert init_obj["result"]["protocolVersion"] == ver, f"negotiated mismatch for {ver}: {init_obj}"
             assert init_http.protocol_version == ver
+            assert init_obj["result"]["serverInfo"]["version"] == json.loads(
+                (REPO_ROOT / "manifest.json").read_text()
+            )["version"]
 
             # Unknown or mismatched MCP-Protocol-Version -> 400
             r_unk_v = rpc_post(runner, sid, "1999-01-01", {"jsonrpc": "2.0", "id": 2, "method": "ping"})

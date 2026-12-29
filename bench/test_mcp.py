@@ -179,6 +179,12 @@ def test_handshake_and_tools_list(client: McpClient) -> None:
     init_res = init_resp["result"]
     assert init_res["protocolVersion"] == "2026-07-28"
     assert init_res["serverInfo"]["name"] == "blood-mcp-http"
+    version = json.loads((REPO_ROOT / "manifest.json").read_text())["version"]
+    assert init_res["serverInfo"]["version"] == version
+    assert json.loads((REPO_ROOT / "server.json").read_text())["version"] == version
+    for member in ("core", "cli"):
+        package = (REPO_ROOT / member / "package.blood").read_text()
+        assert re.findall(r'^\s*version:\s*"([^"]+)"', package, re.MULTILINE) == [version], member
     assert "tools" in init_res["capabilities"]
 
     # Notification must emit zero output

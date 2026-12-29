@@ -1,5 +1,7 @@
 namespace core
 
+priv const SERVER_VERSION: str = "0.3.0"
+
 priv struct SessionRecord {
     pub session_id: str,
     pub version: McpProtoVersion,
@@ -518,7 +520,7 @@ priv fn build_initialize_result(ver: McpProtoVersion) -> str {
     w.key("serverInfo")
     w.begin_object()
     w.field_str("name", "blood-mcp-http")
-    w.field_str("version", "0.2.0")
+    w.field_str("version", SERVER_VERSION)
     w.end_object()
     w.end_object()
     w.finish()
@@ -718,7 +720,7 @@ priv fn build_stateless_discover_result() -> str {
     w.key("io.modelcontextprotocol/serverInfo")
     w.begin_object()
     w.field_str("name", "blood-mcp-http")
-    w.field_str("version", "0.2.0")
+    w.field_str("version", SERVER_VERSION)
     w.end_object()
     w.end_object()
     w.end_object()
@@ -755,7 +757,7 @@ priv fn build_tools_list_result_with_meta(tools: Vec<ToolDef>) -> str {
     w.key("io.modelcontextprotocol/serverInfo")
     w.begin_object()
     w.field_str("name", "blood-mcp-http")
-    w.field_str("version", "0.2.0")
+    w.field_str("version", SERVER_VERSION)
     w.end_object()
     w.end_object()
     w.end_object()
@@ -1036,7 +1038,7 @@ priv fn handle_stateless_2026_07_28(
         e.scratch.push_str(id_raw)
         e.scratch.push_str(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":")
         std.json.push_str(mut e.scratch, tc.arguments_raw)
-        e.scratch.push_str("}],\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"blood-mcp-http\",\"version\":\"0.2.0\"}}}}")
+        e.scratch.push_str("}],\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"blood-mcp-http\",\"version\":\"${SERVER_VERSION}\"}}}}")
         let body = try { e.scratch.to_str()? } catch {
             std.Malformed { .. } => "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"encoding error\"}}"
         }
