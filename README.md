@@ -22,7 +22,7 @@ Written so any AI agent, architect, or engineering team evaluating `blood-mcp-ht
 
 ### 3. Multi-Revision MCP CI/CD Conformance & Schema Regression Gate
 - **Commercial pain:** MCP clients and servers span four breaking protocol revisions (`2025-03-26` batching, `2025-06-18` mandatory `MCP-Protocol-Version`, `2025-11-25` tasks, and `2026-07-28` stateless `server/discover` + SEP-2243 headers + `ListToolsResult` cache fields). Shipping a silent wire regression breaks enterprise agent integrations.
-- **Why `blood-mcp-http` wins:** Deterministic, offline, zero-network verification across all four revisions (`18/18` built-in conformance clauses, `13/13` official `@modelcontextprotocol/conformance@0.2.0` `2025-11-25`, `43/50` `2026-07-28` with `24/24` testable `server-stateless` checks) plus **`389/389` (`100.00%`)** pass & parity on the official `json-schema-org/JSON-Schema-Test-Suite` Draft 2020-12 subset.
+- **Why `blood-mcp-http` wins:** Deterministic, offline, zero-network verification across all four revisions (`18/18` built-in conformance clauses, `13/13` official `@modelcontextprotocol/conformance@0.2.0` `2025-11-25`, [`44/50`](bench/results/mcp_conformance_0.3.0.csv) `2026-07-28` with four failures, a warning and a skip) plus **`389/389` (`100.00%`)** pass & parity on the official `json-schema-org/JSON-Schema-Test-Suite` Draft 2020-12 subset.
 - **How to integrate:** Run `cli/blood-mcp-http conformance` / `validate` in CI, call `mcp_http_validate` & `mcp_http_conformance` from agent pipelines, or execute the zero-dep Python companion `agensi/blood-mcp-http-check/scripts/mcp_http_verify.py verify`.
 
 ### 4. Regulated Human-in-the-Loop Approval & Task Execution (`io.modelcontextprotocol/tasks`)
@@ -163,6 +163,14 @@ Verified continuously by `python3 -I bench/verify_negative.py` (`6/6` compiler r
 
 ## Accepted External Benchmarks & Why Use `blood-mcp-http`
 
+### Current MCP checks
+
+The [per-check results](bench/results/mcp_conformance_0.3.0.csv) use Blood 0.0.25, the default loopback bridge and the same nine scenarios from `@modelcontextprotocol/conformance@0.2.0` as the historical release. The 2025-11-25 suite passed 13/13. For 2026-07-28, 44 of 50 checks succeeded, including 14/14 header checks. Four checks failed because the server has no diagnostic tools for sampling, streaming elicitation or logging. The suite warned about tool-list notifications and skipped the optional prompt-list notification check.
+
+For [stateless tool calls](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling), invalid arguments to a known tool now produce a completed result with `isError: true` and a validation message. Clients must check that flag before using a result. Unknown names and malformed envelopes remain JSON-RPC errors. Run `make conformance` to exercise valid and invalid calls directly and over loopback.
+
+### Historical v0.2.0 results
+
 Full report, pinned commits, and per-vector breakdowns: [`bench/accepted_benchmarks.md`](bench/accepted_benchmarks.md). Audit offline (zero network, stdlib only) via `make recount-accepted` (`python3 -I bench/recount_accepted.py`).
 
 | Benchmark (Pinned Source, License) | Key Verified Result (`v0.2.0`) |
@@ -227,7 +235,7 @@ Workload: 500 synthetic MCP Streamable HTTP requests (`bench/fixtures/requests_5
 - **Simulated in-memory handlers**: Built-in tools (`echo_validated`, `approval_task`) and task/subscription stores are deterministic in-memory simulations; this does not benchmark arbitrary stateful backend plugins or external database I/O.
 - **Single-host synthetic microbenchmark**: The 500-request fixture (`bench/fixtures/requests_500.jsonl`) is deterministically generated on one machine (`Apple M3 Max`, `macOS 15.8.2`) and does not prove WAN throughput, multi-tenant scaling, or protection against OS-level resource exhaustion outside the `1 MiB` payload and `1,024` session caps.
 - **Unverified Python host wrapper**: Blood's `caps: []` and linear-type guarantees apply inside `core/` (and `caps: [.Stdio, .Env]` inside `cli/`). `host/http_bridge.py` and `mcp_stdio.py` are stdlib-only `python3 -I` wrappers tested via integration/black-box suites, not formally verified.
-- **Draft 2020-12 keyword subset & optional conformance fixtures**: `core/src/schema.blood` covers 17 Draft 2020-12 keyword files (`389/389` pass); `$ref`, `pattern`, `format`, `allOf`/`anyOf`/`oneOf`, `not`, `if`/`then`/`else`, `multipleOf`, `contains`, and `unevaluated*` are out of scope. In `@modelcontextprotocol/conformance@0.2.0` `2026-07-28`, optional diagnostic fixtures (`test_missing_capability`, `test_streaming_elicitation`, `test_logging_tool`) are intentionally omitted, and `http-header-validation`'s OWS check sends `{}` to `echo_validated` (which is rejected by schema).
+- **Draft 2020-12 keyword subset & optional conformance fixtures**: `core/src/schema.blood` covers 17 Draft 2020-12 keyword files (`389/389` pass); `$ref`, `pattern`, `format`, `allOf`/`anyOf`/`oneOf`, `not`, `if`/`then`/`else`, `multipleOf`, `contains`, and `unevaluated*` are out of scope. In `@modelcontextprotocol/conformance@0.2.0` `2026-07-28`, optional diagnostic fixtures (`test_missing_capability`, `test_streaming_elicitation`, `test_logging_tool`) are intentionally omitted.
 - **Wasm32 target skipped locally**: `wasm-ld` is absent on the test machine and `core/` exposes no `@export` FFI surface (`make wasm-check` records this cleanly).
 
 ---

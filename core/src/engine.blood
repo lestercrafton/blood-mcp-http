@@ -764,6 +764,20 @@ priv fn build_tools_list_result_with_meta(tools: Vec<ToolDef>) -> str {
     w.finish()
 }
 
+priv fn stateless_tool_result(mut scratch: std.bytes.Bytes, id_raw: str, text: str, is_error: bool) -> str {
+    scratch.clear()
+    scratch.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    scratch.push_str(id_raw)
+    scratch.push_str(",\"result\":{\"resultType\":\"complete\",\"isError\":")
+    scratch.push_str(if is_error { "true" } else { "false" })
+    scratch.push_str(",\"content\":[{\"type\":\"text\",\"text\":")
+    std.json.push_str(mut scratch, text)
+    scratch.push_str("}],\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"blood-mcp-http\",\"version\":\"${SERVER_VERSION}\"}}}}")
+    try { scratch.to_str()? } catch {
+        std.Malformed { .. } => make_jsonrpc_error_body(.Some(id_raw.clone()), -32603i64, "encoding error")
+    }
+}
+
 priv fn handle_stateless_2026_07_28(
     mut e: McpHttpEngine,
     move permit: ResponsePermit,
@@ -1007,40 +1021,22 @@ priv fn handle_stateless_2026_07_28(
                 )
             },
         }
-        let schema_err: Option<str> = try {
+        // MCP 2026-07-28 distinguishes a known tool's input errors from
+        // malformed requests and unknown tools (JSON-RPC errors above).
+        let body = try {
             validate_schema_prevalidated_str(e.tools[tool_idx].input_schema_json, tc.arguments_raw)?
-            .None
+            stateless_tool_result(mut e.scratch, id_raw, tc.arguments_raw, false)
         } catch {
-            ProtocolError.SchemaViolation { detail, path } => .Some("schema violation at ${path}: ${detail}")
-            ProtocolError.InvalidJson { detail, .. } => .Some(detail)
-            ProtocolError.HttpSecurityError { .. }
+            ProtocolError.SchemaViolation { detail, path } => {
+                stateless_tool_result(mut e.scratch, id_raw, "schema violation at ${path}: ${detail}", true)
+            }
+            ProtocolError.InvalidJson { .. }
+            | ProtocolError.HttpSecurityError { .. }
             | ProtocolError.SessionError { .. }
             | ProtocolError.TaskTransitionError { .. }
             | ProtocolError.RateLimitExceeded { .. }
             | ProtocolError.PayloadTooLarge { .. }
-            | ProtocolError.Overflow { .. } => .Some("schema validation failed")
-        }
-        match schema_err {
-            .Some(msg) => {
-                return finish_json_response(
-                    move permit,
-                    200u16,
-                    .None,
-                    .Some(PROTO_2026_07_28),
-                    make_jsonrpc_error_body_into(mut e.scratch, .Some(id_raw), -32602i64, msg),
-                    Vec.new(),
-                )
-            },
-            .None => {},
-        }
-        e.scratch.clear()
-        e.scratch.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
-        e.scratch.push_str(id_raw)
-        e.scratch.push_str(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":")
-        std.json.push_str(mut e.scratch, tc.arguments_raw)
-        e.scratch.push_str("}],\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"blood-mcp-http\",\"version\":\"${SERVER_VERSION}\"}}}}")
-        let body = try { e.scratch.to_str()? } catch {
-            std.Malformed { .. } => "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"encoding error\"}}"
+            | ProtocolError.Overflow { .. } => make_jsonrpc_error_body(.Some(id_raw), -32603i64, "schema validation failed")
         }
         return finish_json_response(
             move permit,

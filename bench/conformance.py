@@ -584,7 +584,49 @@ def run_suite_for_target(target_name: str, runner: SessionRunner | BridgeRunner)
                 assert json.loads(r_batch.body)["error"]["code"] == -32600
 
             runner.request("DELETE", "/mcp", headers=make_headers(runner, accept=None, content_type=None, session_id=sid, protocol_version=ver))
-        return "verified negotiation, version header checks, and batching across all 4 MCP versions"
+        # On stateless requests, distinguish bad arguments from invalid
+        # protocol envelopes. Whitespace in a name header cannot rescue a
+        # mismatched name, or make an invalid argument valid.
+        def stateless_call(name: str, args: Any, header: str) -> dict[str, Any]:
+            params = {
+                "name": name,
+                "arguments": args,
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            }
+            resp = runner.request(
+                "POST",
+                headers=make_headers(
+                    runner,
+                    protocol_version="2026-07-28",
+                    extra=[("Mcp-Method", "tools/call"), ("Mcp-Name", header)],
+                ),
+                body=json.dumps({"jsonrpc": "2.0", "id": "r-4", "method": "tools/call", "params": params}),
+            )
+            obj = json.loads(resp.body)
+            assert obj["id"] == "r-4"
+            assert resp.status == (400 if header.strip() != name else 200)
+            return obj
+
+        name = "echo_validated"
+        padded = f" \t{name}\t "
+        good = {"message": 'hello "world"', "count": 1, "mode": "safe"}
+        result = stateless_call(name, good, padded)["result"]
+        assert result["resultType"] == "complete" and result["isError"] is False
+        assert json.loads(result["content"][0]["text"]) == good
+        assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["version"] == json.loads(
+            (REPO_ROOT / "manifest.json").read_text()
+        )["version"]
+        for args, path in (({}, "/message"), ({**good, "count": 0}, "/count")):
+            result = stateless_call(name, args, padded)["result"]
+            assert result["resultType"] == "complete" and result["isError"] is True
+            assert path in result["content"][0]["text"]
+        assert stateless_call(name, [], padded)["error"]["code"] == -32602
+        assert stateless_call("unknown", {}, "unknown")["error"]["code"] == -32602
+        assert stateless_call(name, good, "other")["error"]["code"] == -32020
+        return "verified negotiation, version headers, batching, and stateless tool error handling"
 
     check("protocol_version_negotiation_and_batching", clause_version_matrix_and_batching)
 
