@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes apply to the current `blood-mcp-http` `0.1.x` release line and the `blood-mcp-http/v1` envelope schema.
+Security fixes apply to the current `blood-mcp-http` `0.3.x` release line and the `blood-mcp-http/v1` envelope schema.
 
 ## Trust Boundaries & Architecture
 
