@@ -1,7 +1,7 @@
 ---
 name: blood-mcp-http-check
 description: Verify MCP Streamable HTTP (2025-03-26 through 2026-07-28) requests, security headers, strict JSON-RPC 2.0 payloads, io.modelcontextprotocol/tasks transitions, and JSON Schema arguments offline without network calls.
-version: 0.3.0
+version: 0.4.0
 license: MIT OR Apache-2.0
 ---
 

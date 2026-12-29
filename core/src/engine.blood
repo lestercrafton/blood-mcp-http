@@ -1,6 +1,6 @@
 namespace core
 
-priv const SERVER_VERSION: str = "0.3.0"
+priv const SERVER_VERSION: str = "0.4.0"
 
 priv struct SessionRecord {
     pub session_id: str,

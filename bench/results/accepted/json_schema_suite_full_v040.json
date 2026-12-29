@@ -1,0 +1,8 @@
+{
+  "suite": "json-schema-org/JSON-Schema-Test-Suite (Draft 2020-12 core)",
+  "total": 1262,
+  "passed": 1262,
+  "failed": 0,
+  "unsupported": 0,
+  "pass_pct": 100.0
+}

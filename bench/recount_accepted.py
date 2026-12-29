@@ -73,6 +73,13 @@ def main() -> int:
     print(f"  Blood pass:        {b_ok}/{len(js)} ({100.0 * b_ok / len(js):.2f}%)")
     print(f"  Skill pass:        {s_ok}/{len(js)} ({100.0 * s_ok / len(js):.2f}%)")
     print(f"  Blood==Skill par:  {par}/{len(js)} ({100.0 * par / len(js):.2f}%)")
+    full_path = ACCEPTED_DIR / "json_schema_suite_full_v040.json"
+    if full_path.is_file():
+        full = json.loads(full_path.read_text(encoding="utf-8"))
+        print(
+            f"  v0.4.0 Full Core:  {full['passed']}/{full['total']} "
+            f"({full['pass_pct']:.2f}%) | FAIL={full['failed']} | UNSUP={full['unsupported']}"
+        )
     b_fail = [r for r in js if r["blood_ok"] != "true"]
     if b_fail:
         print(f"  Blood failures ({len(b_fail)}):")

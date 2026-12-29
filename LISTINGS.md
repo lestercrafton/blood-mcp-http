@@ -1,4 +1,4 @@
-# Ecosystem Listings & Submission Copy (`blood-mcp-http v0.3.0`)
+# Ecosystem Listings & Submission Copy (`blood-mcp-http v0.4.0`)
 
 > **Live GitHub submissions** are tracked directly on GitHub; **manual-login venues** (Official MCP Registry, Agensi, Glama/mcp.so/Smithery, `punkpeye/awesome-remote-mcp-servers`, Discord, Show HN, Lobsters) are ready-to-paste below. Verified live on `blood 0.0.25 (store vintage #e480e909)`; historical `v0.2.0` throughput tables were recorded on `blood 0.0.21` (Apple M3 Max, macOS 15.8.2).
 
@@ -55,7 +55,7 @@
 - **Name**: `io.github.lestercrafton/blood-mcp-http`
 - **Title**: `Blood MCP HTTP`
 - **Description (87 chars, `< 100` char limit)**: `Zero-capability MCP Streamable HTTP protocol engine and linear session server in Blood.`
-- **Version**: `0.3.0`
+- **Version**: `0.4.0`
 - **Repository**: `https://github.com/lestercrafton/blood-mcp-http` (`source: "github"`)
 
 ```sh
@@ -66,7 +66,7 @@ mcp-publisher publish
 
 ---
 
-## 7. Agensi Upload (`agensi/blood-mcp-http-skill-v0.3.0.zip` — Manual Upload)
+## 7. Agensi Upload (`agensi/blood-mcp-http-skill-v0.4.0.zip` — Manual Upload)
 
 **Title**: `blood-mcp-http-check` (`v0.2.0`)
 
