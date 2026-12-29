@@ -111,31 +111,36 @@ def main() -> int:
     print()
 
     # Suite D1
-    print("=== Suite D1: Live Streamable HTTP vs @modelcontextprotocol/sdk@1.32.3 ===")
+    print("=== Corrected D1 (Blood 0.0.25): 4 sessions × 50 measured requests per trial ===")
+    runners = ("blood_session", "blood_http_bridge", "node_mcp_sdk_http", "python_http", "node_http")
     by_runner: dict[str, list[list[float]]] = defaultdict(list)
     rss_by_runner: dict[str, list[float]] = defaultdict(list)
-    ok_counts: dict[str, list[int]] = defaultdict(list)
     for t in (1, 2, 3):
-        rows = read_csv(ACCEPTED_DIR / f"sdk_http_trial_{t}.csv")
+        rows = read_csv(ACCEPTED_DIR / f"sdk_http_validated_trial_{t}.csv")
         grp: dict[str, list[dict[str, str]]] = defaultdict(list)
         for r in rows:
             grp[r["runner"]].append(r)
+        if set(grp) != set(runners):
+            raise ValueError(f"Unexpected runner set in trial {t}")
         for rn, rs in grp.items():
+            if len(rs) != 200 or any(
+                row["ok"] != "true" or int(row["trial"]) != t or int(row["seq"]) != i
+                or int(row["session"]) != i // 50 + 1
+                or row["op"] != ("tools/call" if i % 2 else "tools/list")
+                for i, row in enumerate(rs)
+            ):
+                raise ValueError(f"Invalid or incomplete responses for {rn}, trial {t}")
             by_runner[rn].append(sorted(float(x["latency_ms"]) for x in rs))
-            rss_by_runner[rn].append(float(rs[0]["rss_mb"]))
-            ok_counts[rn].append(sum(1 for x in rs if x["ok"] == "true"))
-    print(f"{'Runner':<20} {'p50 (ms)':>10} {'p95 (ms)':>10} {'p99 (ms)':>10} {'req/s':>10} {'RSS (MB)':>10}")
+            rss_by_runner[rn].append(statistics.median(float(x["rss_mb"]) for x in rs))
+    print(f"{'Runner':<20} {'p50 (ms)':>10} {'p95 (ms)':>10} {'p99 (ms)':>10} {'valid':>10} {'RSS (MB)':>10}")
     print("-" * 74)
-    for rn in ("blood_session", "blood_http_bridge", "node_mcp_sdk_http", "python_http", "node_http"):
-        if rn not in by_runner:
-            continue
+    for rn in runners:
         p50 = statistics.median(percentile(v, 0.50) for v in by_runner[rn])
         p95 = statistics.median(percentile(v, 0.95) for v in by_runner[rn])
         p99 = statistics.median(percentile(v, 0.99) for v in by_runner[rn])
-        tot_ms = statistics.median(sum(v) for v in by_runner[rn])
-        rps = (len(by_runner[rn][0]) / (tot_ms / 1000.0)) if tot_ms > 0 else 0.0
+        valid = sum(map(len, by_runner[rn]))
         rss = statistics.median(rss_by_runner[rn])
-        print(f"{rn:<20} {p50:>10.4f} {p95:>10.4f} {p99:>10.4f} {rps:>10.1f} {rss:>10.2f}")
+        print(f"{rn:<20} {p50:>10.4f} {p95:>10.4f} {p99:>10.4f} {valid:>6}/600 {rss:>10.2f}")
     print()
 
     # Suite D2

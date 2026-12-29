@@ -106,7 +106,7 @@ def _subproc_env() -> dict[str, str]:
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=fieldnames)
+        w = csv.DictWriter(fh, fieldnames=fieldnames, lineterminator="\n")
         w.writeheader()
         for r in rows:
             w.writerow(r)
@@ -736,6 +736,27 @@ httpServer.listen(port, "127.0.0.1", () => {
     return script
 
 
+def _valid_reply(status: int, body: bytes | str, is_call: bool) -> bool:
+    """Check the actual list/echo result after the timer stops."""
+    if status != 200:
+        return False
+    try:
+        msg = json.loads(body)
+        if msg["jsonrpc"] != "2.0" or "error" in msg or msg["id"] != (3 if is_call else 2):
+            return False
+        result = msg["result"]
+        if result.get("isError", False) is not False:
+            return False
+        if not is_call:
+            return any(tool["name"] == "echo_validated" for tool in result["tools"])
+        content = result["content"][0]
+        return content["type"] == "text" and json.loads(content["text"]) == {
+            "message": "hello", "count": 3, "mode": "safe",
+        }
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return False
+
+
 def _bench_http_target(name: str, cmd: list[str], cwd: Path, count: int, warmups: int, trial: int) -> list[dict[str, Any]]:
     proc = subprocess.Popen(
         cmd,
@@ -800,7 +821,8 @@ def _bench_http_target(name: str, cmd: list[str], cwd: Path, count: int, warmups
             for w in range(warmups):
                 conn.request("POST", "/mcp", body=req_call if w % 2 else req_list, headers=call_hdrs)
                 r = conn.getresponse()
-                _ = r.read()
+                if not _valid_reply(r.status, r.read(), bool(w % 2)):
+                    raise RuntimeError(f"{name} warmup {w} failed (HTTP {r.status})")
             for i in range(count):
                 payload = req_call if (i % 2 == 1) else req_list
                 t0 = time.perf_counter_ns()
@@ -808,7 +830,7 @@ def _bench_http_target(name: str, cmd: list[str], cwd: Path, count: int, warmups
                 r = conn.getresponse()
                 body_b = r.read()
                 t1 = time.perf_counter_ns()
-                ok = r.status == 200 and b'"result"' in body_b
+                ok = _valid_reply(r.status, body_b, bool(i % 2))
                 rows.append(
                     {
                         "trial": trial,
@@ -888,13 +910,15 @@ def _bench_blood_session(count: int, warmups: int, trial: int) -> list[dict[str,
             },
         }
         for w in range(warmups):
-            sess.cmd(cmd_call if w % 2 else cmd_list)
+            response = sess.cmd(cmd_call if w % 2 else cmd_list)["response"]
+            if not _valid_reply(response["status"], response["body"], bool(w % 2)):
+                raise RuntimeError(f"blood_session warmup {w} failed")
         for i in range(count):
             c = cmd_call if (i % 2 == 1) else cmd_list
             t0 = time.perf_counter_ns()
             env = sess.cmd(c)
             t1 = time.perf_counter_ns()
-            ok = env["response"]["status"] == 200 and '"result"' in env["response"]["body"]
+            ok = _valid_reply(env["response"]["status"], env["response"]["body"], bool(i % 2))
             rows.append(
                 {
                     "trial": trial,
@@ -916,6 +940,9 @@ def _bench_blood_session(count: int, warmups: int, trial: int) -> list[dict[str,
 
 def run_suite_d1_sdk_http(cache_dir: Path, count: int = 200, warmups: int = 5) -> None:
     print(f"=== Suite D1: Live Streamable HTTP vs @modelcontextprotocol/sdk@1.32.3 ({count} reqs x 3 trials) ===")
+    sdk_pkg = cache_dir / "mcp-sdk/node_modules/@modelcontextprotocol/sdk/package.json"
+    if json.loads(sdk_pkg.read_text())["version"] != "1.32.3":
+        raise RuntimeError("Suite D1 requires @modelcontextprotocol/sdk 1.32.3")
     sdk_script = _make_sdk_server_script(cache_dir)
     runners = [
         ("blood_session", None, REPO_ROOT),
@@ -929,19 +956,30 @@ def run_suite_d1_sdk_http(cache_dir: Path, count: int = 200, warmups: int = 5) -
         ordered = runners[shift:] + runners[:shift]
         trial_rows: list[dict[str, Any]] = []
         for name, cmd, cwd in ordered:
-            if name == "blood_session":
-                r = _bench_blood_session(count, warmups, trial)
-            else:
-                assert cmd is not None
-                r = _bench_http_target(name, cmd, cwd, count, warmups, trial)
+            # Every runner gets identical, independent sessions. One initialize,
+            # five warmups and 50 measured calls fit the 60-request window.
+            r = []
+            for offset in range(0, count, 50):
+                size = min(50, count - offset)
+                if name == "blood_session":
+                    batch = _bench_blood_session(size, warmups, trial)
+                else:
+                    assert cmd is not None
+                    batch = _bench_http_target(name, cmd, cwd, size, warmups, trial)
+                if len(batch) != size or any(row["ok"] != "true" for row in batch):
+                    raise RuntimeError(f"{name}: invalid response in trial {trial}, batch {offset // 50 + 1}")
+                for row in batch:
+                    row["seq"] += offset
+                    row["session"] = offset // 50 + 1
+                r.extend(batch)
             lats = sorted(float(x["latency_ms"]) for x in r)
             med = statistics.median(lats)
-            rss = r[0]["rss_mb"]
-            print(f"  trial {trial} {name:<20}: p50={med:.4f} ms ({1000.0/med:,.0f} req/s approx), RSS={rss} MB")
+            rss = statistics.median(float(x["rss_mb"]) for x in r)
+            print(f"  trial {trial} {name:<20}: {len(r)}/{count} valid, p50={med:.4f} ms, RSS={rss:.2f} MB")
             trial_rows.extend(r)
         _write_csv(
-            ACCEPTED_DIR / f"sdk_http_trial_{trial}.csv",
-            ["trial", "runner", "seq", "op", "latency_ms", "ok", "rss_mb"],
+            ACCEPTED_DIR / f"sdk_http_validated_trial_{trial}.csv",
+            ["trial", "runner", "session", "seq", "op", "latency_ms", "ok", "rss_mb"],
             trial_rows,
         )
 
@@ -1036,9 +1074,13 @@ process.stdout.write(JSON.stringify(times));
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache-dir", default="/tmp/blood-mcp-http-accepted-cache")
+    parser.add_argument("--sdk-http-only", action="store_true", help="Run only the local SDK comparison")
     args = parser.parse_args()
     cache_dir = Path(args.cache_dir)
     ACCEPTED_DIR.mkdir(parents=True, exist_ok=True)
+    if args.sdk_http_only:
+        run_suite_d1_sdk_http(cache_dir)
+        return 0
     env = _collect_env(cache_dir)
     (ACCEPTED_DIR / "environment.json").write_text(json.dumps(env, indent=2) + "\n", encoding="utf-8")
 

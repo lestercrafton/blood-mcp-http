@@ -228,7 +228,7 @@ def main() -> int:
     if not all_ok:
         print("\nRECOUNT FAILED: invariant violation detected!", file=sys.stderr)
         return 1
-    print("\nRECOUNT PASSED: 100% parity, 100% determinism, 100% adversarial catch, 0% clean false rejection.")
+    print("\nRECOUNT PASSED: 100% accept/reject parity, 100% determinism, 100% adversarial catch, 0% clean false rejection.")
     return 0
 
 

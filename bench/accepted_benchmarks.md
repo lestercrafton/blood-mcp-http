@@ -34,8 +34,6 @@ Raw per-check, per-vector, and per-iteration CSVs live in `bench/results/accepte
 | **`NaN` / `Infinity` / `-Infinity`** | **Reject** (`-32700`) | **Accept** (3 `n_*` failures) | **Reject** | Reject |
 | **128-level nesting depth DoS guard** | **Reject** (`0` crashes across 340 JTS) | **Accept** (140 levels; `RecursionError` on 100k) | **Accept** (140 levels) | V8 default |
 | **Official Draft 2020-12 schema subset** | **`389/389` (`100.00%`)** Blood & Skill | N/A | N/A | External (`zod`/`ajv`) |
-| **Live HTTP `p50` latency (200 reqs × 3 trials)** | **`0.1595 ms`** (`blood_http_bridge`) / **`0.0182 ms`** (`blood_session`) | `0.1492 ms` (`python_http`) | `0.1582 ms` (`node_http`) | `0.2561 ms` (`1.61×` slower) |
-| **Live HTTP server RSS memory** | **`25.78 MB`** (bridge + Blood) / **`2.14 MB`** (Blood only) | `27.52 MB` | `60.94 MB` | **`86.53 MB`** (`3.36×` higher) |
 | **Strict validation throughput (`twitter.json`)** | **`304.1 MB/s`** (`1.9804 ms`, single-pass) | `168.4 MB/s` (`3.5768 ms`) | `773.7 MB/s` (non-strict) | N/A |
 
 ---
@@ -102,17 +100,29 @@ Source: `nst/JSONTestSuite` @ `1ef36fa01286` (MIT), 340 vectors (95 `y_*`, 188 `
 
 ## Suite D — Live Streamable HTTP vs `@modelcontextprotocol/sdk@1.32.3` & `twitter.json`
 
-### D1. Live Loopback Streamable HTTP (200 alternating `tools/list` + `tools/call` × 3 interleaved trials)
+### D1. Corrected loopback measurements (Blood 0.0.25)
 
-| Runner | p50 (ms) | p95 (ms) | p99 (ms) | Throughput (req/s) | Server RSS (MB) |
+The original v0.2.0 comparison included failures in its latency statistics. Only 54/200 measured calls per trial succeeded on the Blood pipe, bridge, Python and Node baselines. Replaying the original load against Blood returned 146 HTTP 429s after one initialization, five warmups and 54 measured calls filled the 60-request window. The SDK accepted all 200. The original `sdk_http_trial_*.csv` files remain available for audit. Disregard the previous speed and throughput claims.
+
+The corrected benchmark uses four independent sessions per runner and trial. Each starts a fresh process and performs one initialization, five warmups and 50 timed calls alternating between listing tools and echoing a validated message. It checks every timed body and rejects the trial on any error. The server rate limit is unchanged. Timings exclude startup, initialization, warmup and client-side validation. They describe short requests on one machine and cannot predict sustained throughput.
+
+These measurements use an Apple M3 Max, macOS 15.8.2, Python 3.13.1 and Node v25.4.0. Latency and resident memory figures are medians of three trial summaries. The native pipe has no HTTP transport.
+
+| Runner | Valid | p50 (ms) | p95 (ms) | p99 (ms) | Server RSS (MB) |
 |---|---:|---:|---:|---:|---:|
-| `blood_session` (pure Blood pipe) | **`0.0182`** | **`0.0329`** | **`0.0530`** | **`47,864.5`** | **`2.14`** |
-| `blood_http_bridge` (bridge + Blood) | **`0.1595`** | `0.2417` | `0.2845` | **`6,057.7`** | **`25.78`** |
-| `node_mcp_sdk_http` (`@modelcontextprotocol/sdk@1.32.3`) | `0.2561` | `0.4772` | `0.5644` | `3,473.1` | `86.53` |
-| `python_http` (lightweight baseline) | `0.1492` | `0.1966` | `0.2305` | `6,534.1` | `27.52` |
-| `node_http` (lightweight baseline) | `0.1582` | `0.2223` | `0.2716` | `6,115.4` | `60.94` |
+| Blood pipe | 600/600 | 0.0246 | 0.0301 | 0.0542 | 1.86 |
+| Blood HTTP bridge | 600/600 | 0.1915 | 0.2628 | 0.3121 | 24.94 |
+| MCP SDK 1.32.3 | 600/600 | 0.3112 | 0.5123 | 0.5910 | 82.20 |
+| Python HTTP | 600/600 | 0.1886 | 0.2496 | 0.2821 | 26.92 |
+| Node HTTP | 600/600 | 0.1740 | 0.2932 | 0.3872 | 56.09 |
 
-- Against the real official **`@modelcontextprotocol/sdk@1.32.3`** Streamable HTTP server (`McpServer` + `StreamableHTTPServerTransport` + `zod`): `blood_http_bridge` is **`1.61×` lower p50 latency**, **`1.74×` higher throughput**, and uses **`3.36×` less RSS memory** (`25.78 MB` vs `86.53 MB`).
+Inspect the validated data in [trial 1](results/accepted/sdk_http_validated_trial_1.csv), [trial 2](results/accepted/sdk_http_validated_trial_2.csv) and [trial 3](results/accepted/sdk_http_validated_trial_3.csv). To repeat only D1, use an existing cache with `mcp-sdk/node_modules` containing `@modelcontextprotocol/sdk@1.32.3` and `zod`. Run in a disposable checkout because the benchmark replaces the validated CSVs.
+
+```sh
+make build
+python3 -IB bench/run_accepted_benchmarks.py --sdk-http-only --cache-dir /path/to/cache
+make recount-accepted
+```
 
 ### D2. `nativejson-benchmark` `twitter.json` (631,514 bytes, 3 trials × 50 iterations)
 
