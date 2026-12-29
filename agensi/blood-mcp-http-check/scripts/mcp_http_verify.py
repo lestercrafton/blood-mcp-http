@@ -10,7 +10,7 @@ import re
 import sys
 from typing import Any
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SCHEMA_VERSION = "blood-mcp-http/v1"
 MAX_PAYLOAD_BYTES = 1_048_576
 DEFAULT_RATE_LIMIT_MAX = 60

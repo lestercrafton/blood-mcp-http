@@ -9,7 +9,7 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 
 ## Toolchain & Environment
 
-- Tested Blood toolchain: `blood 0.0.21` (written with `0.0.25`-compatible idioms).
+- Tested Blood toolchain: `blood 0.0.25 (store vintage #e480e909)`.
 - Always pin offline, non-updating toolchain settings when running checks locally:
 
 ```sh

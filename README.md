@@ -1,8 +1,8 @@
-# `blood-mcp-http` (`v0.2.0`)
+# `blood-mcp-http` (`v0.3.0`)
 
-Zero-capability, linear-typed **MCP Streamable HTTP** (`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`, stateful & stateless `server/discover`) protocol engine, bounded CLI, loopback HTTP bridge, and stdio MCP server written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language (`v0.0.21` with `0.0.25`-compatible idioms), dual-licensed under **MIT OR Apache-2.0**.
+Zero-capability, linear-typed **MCP Streamable HTTP** (`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`, stateful & stateless `server/discover`) protocol engine, bounded CLI, loopback HTTP bridge, and stdio MCP server written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language (`v0.0.25`), dual-licensed under **MIT OR Apache-2.0**.
 
-> **Status**: Experimental / Pre-alpha (`v0.2.0`, built and verified on `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` on `macOS 15.8.2` arm64).
+> **Status**: Experimental / Pre-alpha (`v0.3.0`, compiled and verified live on `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2` arm64).
 
 ---
 
@@ -39,7 +39,7 @@ Written so any AI agent, architect, or engineering team evaluating `blood-mcp-ht
 
 ## Compiler & Runtime Compatibility
 
-- **Verified Blood toolchain**: `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` (`BLOOD_TOOLCHAIN_AUTO=0 BLOOD_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1`)
+- **Verified Blood toolchain**: `blood 0.0.25 (store vintage #e480e909)` (`BLOOD_TOOLCHAIN_AUTO=0 BLOOD_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1`)
 - **Verified host environment**: `macOS 15.8.2 (24H232)` on Apple M3 Max (16 CPUs, 48.0 GiB RAM), `Python 3.13.1` (`python3 -I`), `Node.js v25.4.0`
 - **`0.0.25`-compatible language rules enforced across `core/` and `cli/`**:
   - Top-of-file `namespace` (`namespace core`, `namespace cli`) and explicit `pub`/`priv` visibility on all items and struct fields.
@@ -105,7 +105,7 @@ python3 -I host/http_bridge.py --host 127.0.0.1 --port 8765
 PYTHONDONTWRITEBYTECODE=1 python3 -I mcp_stdio.py
 ```
 
-Exposes 3 bounded tools (`additionalProperties: false`, zero path arguments): `mcp_http_validate`, `mcp_http_dispatch`, and `mcp_http_conformance`. Antigravity plugin configuration lives in `antigravity/blood-mcp-http/{plugin.json,mcp_config.json}`, the official MCP Registry manifest is in `server.json`, and the offline Agensi companion bundle is in `agensi/blood-mcp-http-skill-v0.2.0.zip`.
+Exposes 3 bounded tools (`additionalProperties: false`, zero path arguments): `mcp_http_validate`, `mcp_http_dispatch`, and `mcp_http_conformance`. Antigravity plugin configuration lives in `antigravity/blood-mcp-http/{plugin.json,mcp_config.json}`, the official MCP Registry manifest is in `server.json`, and the offline Agensi companion bundle is in `agensi/blood-mcp-http-skill-v0.3.0.zip`.
 
 ---
 
@@ -113,7 +113,7 @@ Exposes 3 bounded tools (`additionalProperties: false`, zero path arguments): `m
 
 ```text
 blood-mcp-http/
-├── workspace.blood                 # Toolchain "0.0.21", members ["core", "cli"]
+├── workspace.blood                 # Toolchain "0.0.25", members ["core", "cli"]
 ├── core/                           # caps: [] — zero I/O, linear ResponsePermit/SessionLease, security, SSE, schema, tasks
 ├── cli/                            # caps: [.Stdio, .Env] — 1 MiB bounded stdin/stdout CLI & --session loop
 ├── host/http_bridge.py             # python3 -I loopback HTTP server + worker crash/timeout respawn
@@ -223,7 +223,7 @@ Workload: 500 synthetic MCP Streamable HTTP requests (`bench/fixtures/requests_5
 ## What This Does Not Prove
 
 - **Loopback HTTP only / no built-in TLS**: `host/http_bridge.py` binds plain HTTP on `127.0.0.1` / `::1` only. Blood's unaudited `pkg/tls` is intentionally unused; non-loopback or production deployments must terminate TLS and authenticate callers in a reverse proxy in front of the bridge.
-- **Pre-alpha `0.0.21` compiler & static `0.0.25` idioms**: Compiled and tested on `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)`. `0.0.25` compatibility is enforced via static language idioms, not compiled against a `0.0.25` Blood compiler binary.
+- **Pre-alpha `0.0.25` compiler**: Compiled and tested live on `blood 0.0.25 (store vintage #e480e909)` with zero lint findings (upstream `v0.0.26` is newer and not yet adopted). Historical `v0.2.0` throughput tables above were recorded on `blood 0.0.21`.
 - **Simulated in-memory handlers**: Built-in tools (`echo_validated`, `approval_task`) and task/subscription stores are deterministic in-memory simulations; this does not benchmark arbitrary stateful backend plugins or external database I/O.
 - **Single-host synthetic microbenchmark**: The 500-request fixture (`bench/fixtures/requests_500.jsonl`) is deterministically generated on one machine (`Apple M3 Max`, `macOS 15.8.2`) and does not prove WAN throughput, multi-tenant scaling, or protection against OS-level resource exhaustion outside the `1 MiB` payload and `1,024` session caps.
 - **Unverified Python host wrapper**: Blood's `caps: []` and linear-type guarantees apply inside `core/` (and `caps: [.Stdio, .Env]` inside `cli/`). `host/http_bridge.py` and `mcp_stdio.py` are stdlib-only `python3 -I` wrappers tested via integration/black-box suites, not formally verified.

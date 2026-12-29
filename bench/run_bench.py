@@ -592,7 +592,7 @@ def collect_environment(workload_hash: str) -> dict[str, Any]:
 
     env = _subproc_env()
     blood_ver = subprocess.run(
-        ["/Users/lestercrafton/.blood/bin/blood", "--version"],
+        [os.environ.get("BLOOD_BIN", os.path.expanduser("~/.blood/bin/blood")), "--version"],
         capture_output=True,
         text=True,
         env=env,

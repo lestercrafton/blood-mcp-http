@@ -425,7 +425,7 @@ def test_schema_violations_and_errors(client: McpClient) -> None:
             50,
             {
                 "name": "mcp_http_conformance",
-                "arguments": {"reset_before": False, "path": "/Users/lestercrafton/.ssh/id_rsa"},
+                "arguments": {"reset_before": False, "path": "/nonexistent/test/.ssh/id_rsa"},
             },
         ),
         # additionalProperties violation on mcp_http_validate
@@ -488,7 +488,7 @@ def test_schema_violations_and_errors(client: McpClient) -> None:
 
 
 def test_backend_unavailable_no_path_leak() -> None:
-    client = McpClient(extra_env={"BLOOD_MCP_HTTP_BIN": "/Users/lestercrafton/missing/blood-mcp-http"})
+    client = McpClient(extra_env={"BLOOD_MCP_HTTP_BIN": "/nonexistent/missing/blood-mcp-http"})
     try:
         resp = client.request(
             {

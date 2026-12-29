@@ -1,7 +1,7 @@
 {
   "name": "blood-mcp-http",
   "displayName": "Blood MCP HTTP",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Capability-separated MCP Streamable HTTP protocol engine, SSE/tasks server, and conformance harness.",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/lestercrafton/blood-mcp-http",

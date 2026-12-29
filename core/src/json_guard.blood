@@ -844,7 +844,7 @@ priv fn validate_jsonrpc_item(cur: std.json.Cursor, src: [u8], in_batch: bool, s
     }
 }
 
-pub fn parse_jsonrpc_payload_mode(raw: [u8], max_bytes: u64, allow_batch: bool, stateless_mode: bool) -> (bool, Vec<JsonRpcItem>) fails { JsonRpcErr } {
+priv fn parse_jsonrpc_payload_mode(raw: [u8], max_bytes: u64, allow_batch: bool, stateless_mode: bool) -> (bool, Vec<JsonRpcItem>) fails { JsonRpcErr } {
     if raw.len() > max_bytes {
         fail JsonRpcErr.TooLarge { size: raw.len(), limit: max_bytes }
     }

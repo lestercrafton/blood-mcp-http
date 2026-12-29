@@ -1,7 +1,7 @@
 ---
 name: blood-mcp-http-check
 description: Verify MCP Streamable HTTP (2025-03-26 through 2026-07-28) requests, security headers, strict JSON-RPC 2.0 payloads, io.modelcontextprotocol/tasks transitions, and JSON Schema arguments offline without network calls.
-version: 0.2.0
+version: 0.3.0
 license: MIT OR Apache-2.0
 ---
 
@@ -47,4 +47,4 @@ Exit codes:
 
 ## Scope
 
-This offline skill mirrors the `blood-mcp-http/v1` protocol rules in zero-dependency Python 3.10+ stdlib so any agent or CI runner can verify MCP Streamable HTTP fixtures safely under `python3 -I`. It is not the compiled Blood `0.0.21` binary (`cli/blood-mcp-http`), does not bind network sockets, and does not prove TLS or remote peer identity.
+This offline skill mirrors the `blood-mcp-http/v1` protocol rules in zero-dependency Python 3.10+ stdlib so any agent or CI runner can verify MCP Streamable HTTP fixtures safely under `python3 -I`. It is not the compiled Blood `0.0.25` binary (`cli/blood-mcp-http`), does not bind network sockets, and does not prove TLS or remote peer identity.
