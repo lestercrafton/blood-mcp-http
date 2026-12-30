@@ -1,5 +1,7 @@
 # `blood-mcp-http` (`v0.4.0`)
 
+[![BloodPkg](https://bloodpkg.org/badge/lestercrafton/blood-mcp-http.svg)](https://bloodpkg.org/pkg/lestercrafton/blood-mcp-http/)
+
 Zero-capability, linear-typed **MCP Streamable HTTP** (`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`, stateful & stateless `server/discover`) protocol engine, bounded CLI, loopback HTTP bridge, and stdio MCP server written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language (`v0.0.25`), dual-licensed under **MIT OR Apache-2.0**.
 
 > **Status**: Experimental / Pre-alpha (`v0.4.0`, compiled and verified live on `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2` arm64).
