@@ -33,6 +33,8 @@ struct SchemaNode {
     schema_path: str,
     resource_uri: str,
     validation_enabled: bool,
+    format_assertion_enabled: bool,
+    format_name: Option<str>,
     is_bool: Option<bool>,
     has_type: bool,
     type_mask: u8,
@@ -99,6 +101,7 @@ struct PendingRef {
 @derive(Copy)
 struct MetaschemaVocab {
     validation_enabled: bool,
+    format_assertion: bool,
     has_unknown_required: bool,
 }
 
@@ -107,6 +110,7 @@ struct RawSubEntry {
     resource_uri: str,
     ptr_in_res: str,
     validation_enabled: bool,
+    format_assertion_enabled: bool,
 }
 
 pub struct SchemaDoc {
@@ -122,6 +126,7 @@ pub struct SchemaDoc {
     priv has_refs: bool,
     priv has_dyn_refs: bool,
     priv has_uneval: bool,
+    priv default_assert_formats: bool,
 }
 
 pub struct SchemaCache {
@@ -234,11 +239,13 @@ priv fn merge_ann(mut dst: EvalAnn, src: EvalAnn) {
     }
 }
 
-priv fn empty_schema_node(schema_path: str, resource_uri: str, validation_enabled: bool) -> SchemaNode {
+priv fn empty_schema_node(schema_path: str, resource_uri: str, validation_enabled: bool, format_assertion_enabled: bool) -> SchemaNode {
     SchemaNode {
         schema_path: schema_path.clone(),
         resource_uri: resource_uri.clone(),
         validation_enabled,
+        format_assertion_enabled,
+        format_name: .None,
         is_bool: .None,
         has_type: false,
         type_mask: 0u8,
@@ -326,7 +333,6 @@ priv fn is_annotation_only_kw(k: str) -> bool {
         || k == "writeOnly"
         || k == "deprecated"
         || k == "$$vocabulary"
-        || k == "format"
         || k == "contentEncoding"
         || k == "contentMediaType"
         || k == "contentSchema"
@@ -456,6 +462,7 @@ priv fn index_raw_subschemas(
     c: std.json.Cursor,
     scope: NodeScope,
     val_enabled: bool,
+    fmt_assert: bool,
     depth: u64,
 ) fails { ProtocolError } {
     if depth > MAX_SCHEMA_DEPTH {
@@ -477,6 +484,7 @@ priv fn index_raw_subschemas(
         resource_uri: res_uri.clone(),
         ptr_in_res: ptr_in_res.clone(),
         validation_enabled: val_enabled,
+        format_assertion_enabled: fmt_assert,
     })
     if parent_uri != res_uri {
         let key2 = "${parent_uri}#${ptr_in_parent}"
@@ -485,6 +493,7 @@ priv fn index_raw_subschemas(
             resource_uri: res_uri.clone(),
             ptr_in_res: ptr_in_res.clone(),
             validation_enabled: val_enabled,
+            format_assertion_enabled: fmt_assert,
         })
     }
     let k = try { c.kind()? } catch {
@@ -514,6 +523,7 @@ priv fn index_raw_subschemas(
                                 ptr_in_parent: "${ptr_in_parent}/${esc}",
                             },
                             val_enabled,
+                            fmt_assert,
                             depth + 1u64,
                         )?
                     },
@@ -540,6 +550,7 @@ priv fn index_raw_subschemas(
                                 ptr_in_parent: "${ptr_in_parent}/${idx}",
                             },
                             val_enabled,
+                            fmt_assert,
                             depth + 1u64,
                         )?
                         idx = idx + 1u64
@@ -569,13 +580,14 @@ priv fn compile_schema_node(
     parent_res_uri: str,
     ptr_in_parent: str,
     parent_val_enabled: bool,
+    parent_fmt_assert: bool,
     depth: u64,
 ) -> u64 fails { ProtocolError } {
     if depth > MAX_SCHEMA_DEPTH {
         fail .SchemaViolation { path: "", detail: "schema nesting exceeds maximum depth 64 at ${schema_path}" }
     }
     let node_id = doc.nodes.len()
-    doc.nodes.push(empty_schema_node(schema_path, parent_res_uri, parent_val_enabled))
+    doc.nodes.push(empty_schema_node(schema_path, parent_res_uri, parent_val_enabled, parent_fmt_assert))
 
     let kind = try { c.kind()? } catch {
         std.json.Bad { .. } => fail .SchemaViolation { path: "", detail: "malformed schema at ${schema_path}" },
@@ -602,6 +614,7 @@ priv fn compile_schema_node(
     let res_uri = parent_res_uri.clone()
     let ptr_in_res = ptr_in_parent.clone()
     let val_enabled = parent_val_enabled
+    let fmt_assert_enabled = parent_fmt_assert
     let found_anchor: Option<str> = .None
     let found_dyn_anchor: Option<str> = .None
 
@@ -641,6 +654,7 @@ priv fn compile_schema_node(
                     }
                     if is_standard_2020_meta(ss) {
                         val_enabled = true
+                        fmt_assert_enabled = parent_fmt_assert
                     } else {
                         let resolved_meta = strip_empty_fragment(resolve_uri_ref(parent_res_uri, ss))
                         match doc.metaschemas.lookup(resolved_meta) {
@@ -649,6 +663,7 @@ priv fn compile_schema_node(
                                     fail .SchemaViolation { path: "", detail: "unsupported required vocabulary in metaschema '${ss}'" }
                                 }
                                 val_enabled = ms.validation_enabled
+                                fmt_assert_enabled = parent_fmt_assert || ms.format_assertion
                             },
                             .None => {
                                 match doc.metaschemas.lookup(ss) {
@@ -657,6 +672,7 @@ priv fn compile_schema_node(
                                             fail .SchemaViolation { path: "", detail: "unsupported required vocabulary in metaschema '${ss}'" }
                                         }
                                         val_enabled = ms2.validation_enabled
+                                        fmt_assert_enabled = parent_fmt_assert || ms2.format_assertion
                                     },
                                     .None => fail .SchemaViolation { path: "", detail: "unsupported $$schema metaschema '${ss}' at ${schema_path} (fail-closed)" },
                                 }
@@ -698,6 +714,7 @@ priv fn compile_schema_node(
 
     doc.nodes[node_id].resource_uri = res_uri.clone()
     doc.nodes[node_id].validation_enabled = val_enabled
+    doc.nodes[node_id].format_assertion_enabled = fmt_assert_enabled
     register_node_ptrs(mut doc, node_id, NodeScope {
         res_uri: res_uri.clone(),
         ptr_in_res: ptr_in_res.clone(),
@@ -786,6 +803,7 @@ priv fn compile_schema_node(
                                     res_uri,
                                     "${ptr_in_res}/$$defs/${esc}",
                                     val_enabled,
+                                    fmt_assert_enabled,
                                     depth + 1u64,
                                 )?
                             },
@@ -834,6 +852,7 @@ priv fn compile_schema_node(
                                     res_uri,
                                     "${ptr_in_res}/patternProperties/${esc}",
                                     val_enabled,
+                                    fmt_assert_enabled,
                                     depth + 1u64,
                                 )?
                                 progs.push(prog)
@@ -946,6 +965,7 @@ priv fn compile_schema_node(
                                     res_uri,
                                     "${ptr_in_res}/properties/${esc}",
                                     val_enabled,
+                                    fmt_assert_enabled,
                                     depth + 1u64,
                                 )?
                                 pkeys.push(pname)
@@ -963,6 +983,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/additionalProperties",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].has_additional_props = true
@@ -975,6 +996,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/propertyNames",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].has_property_names = true
@@ -1035,6 +1057,7 @@ priv fn compile_schema_node(
                                     res_uri,
                                     "${ptr_in_res}/dependentSchemas/${esc}",
                                     val_enabled,
+                                    fmt_assert_enabled,
                                     depth + 1u64,
                                 )?
                                 skeys.push(dname)
@@ -1052,6 +1075,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/unevaluatedProperties",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].has_uneval_props = true
@@ -1085,6 +1109,7 @@ priv fn compile_schema_node(
                                     res_uri,
                                     "${ptr_in_res}/prefixItems/${idx}",
                                     val_enabled,
+                                    fmt_assert_enabled,
                                     depth + 1u64,
                                 )?)
                                 idx = idx + 1u64
@@ -1103,6 +1128,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/items",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].has_items = true
@@ -1115,6 +1141,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/contains",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].has_contains = true
@@ -1131,6 +1158,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/unevaluatedItems",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].has_uneval_items = true
@@ -1169,6 +1197,17 @@ priv fn compile_schema_node(
                     doc.nodes[node_id].min_length = .Some(parse_schema_nonneg_int(f.value, "minLength")?)
                 } else if f.key_eq("maxLength") {
                     doc.nodes[node_id].max_length = .Some(parse_schema_nonneg_int(f.value, "maxLength")?)
+                } else if f.key_eq("format") {
+                    let fk = try { f.value.kind()? } catch {
+                        std.json.Bad { .. } => fail .SchemaViolation { path: "", detail: "invalid format at ${schema_path}" },
+                    }
+                    if !(fk is .Str) {
+                        fail .SchemaViolation { path: "", detail: "format must be a string at ${schema_path}" }
+                    }
+                    let fstr = try { f.value.as_str()? } catch {
+                        std.json.Bad { .. } => fail .SchemaViolation { path: "", detail: "invalid format string at ${schema_path}" },
+                    }
+                    doc.nodes[node_id].format_name = .Some(fstr)
                 } else if f.key_eq("allOf") {
                     let ak = try { f.value.kind()? } catch {
                         std.json.Bad { .. } => fail .SchemaViolation { path: "", detail: "invalid allOf at ${schema_path}" },
@@ -1193,6 +1232,7 @@ priv fn compile_schema_node(
                                     res_uri,
                                     "${ptr_in_res}/allOf/${idx}",
                                     val_enabled,
+                                    fmt_assert_enabled,
                                     depth + 1u64,
                                 )?)
                                 idx = idx + 1u64
@@ -1227,6 +1267,7 @@ priv fn compile_schema_node(
                                     res_uri,
                                     "${ptr_in_res}/anyOf/${idx}",
                                     val_enabled,
+                                    fmt_assert_enabled,
                                     depth + 1u64,
                                 )?)
                                 idx = idx + 1u64
@@ -1261,6 +1302,7 @@ priv fn compile_schema_node(
                                     res_uri,
                                     "${ptr_in_res}/oneOf/${idx}",
                                     val_enabled,
+                                    fmt_assert_enabled,
                                     depth + 1u64,
                                 )?)
                                 idx = idx + 1u64
@@ -1279,6 +1321,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/not",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].not_node = .Some(nid)
@@ -1290,6 +1333,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/if",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].if_node = .Some(iid)
@@ -1301,6 +1345,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/then",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].then_node = .Some(tid)
@@ -1312,6 +1357,7 @@ priv fn compile_schema_node(
                         res_uri,
                         "${ptr_in_res}/else",
                         val_enabled,
+                        fmt_assert_enabled,
                         depth + 1u64,
                     )?
                     doc.nodes[node_id].else_node = .Some(eid)
@@ -1335,6 +1381,7 @@ priv fn compile_schema_node(
                                 ptr_in_parent: "${ptr_in_parent}/${esc}",
                             },
                             val_enabled,
+                            fmt_assert_enabled,
                             depth + 1u64,
                         )?
                     }
@@ -1355,6 +1402,7 @@ priv fn scan_external_metaschema(mut doc: SchemaDoc, retrieval_uri: str, ext_cur
     }
     let has_vocab = false
     let validation_enabled = false
+    let format_assertion = false
     let has_unknown_required = false
     let ext_id: Option<str> = .None
 
@@ -1400,6 +1448,8 @@ priv fn scan_external_metaschema(mut doc: SchemaDoc, retrieval_uri: str, ext_cur
                                 }
                                 if v_uri == DRAFT_2020_12_VOCAB_VALIDATION {
                                     validation_enabled = v_req
+                                } else if v_uri == DRAFT_2020_12_VOCAB_FMT_ASSERT {
+                                    format_assertion = v_req
                                 } else if !is_known_vocab(v_uri) && v_req {
                                     has_unknown_required = true
                                 }
@@ -1411,7 +1461,7 @@ priv fn scan_external_metaschema(mut doc: SchemaDoc, retrieval_uri: str, ext_cur
         }
     }
     if has_vocab {
-        let ms = MetaschemaVocab { validation_enabled, has_unknown_required }
+        let ms = MetaschemaVocab { validation_enabled, format_assertion, has_unknown_required }
         let base_ret = strip_empty_fragment(retrieval_uri)
         doc.metaschemas.insert(base_ret, ms)
         match ext_id {
@@ -1458,6 +1508,7 @@ priv fn resolve_ref_target(mut doc: SchemaDoc, base_uri: str, ref_str: str) -> (
                     raw_entry.resource_uri,
                     raw_entry.ptr_in_res,
                     raw_entry.validation_enabled,
+                    raw_entry.format_assertion_enabled,
                     0u64,
                 )?
                 doc.ptr_to_id.insert(lookup_key, tid)
@@ -1530,14 +1581,17 @@ priv fn new_empty_schema_doc() -> SchemaDoc {
         has_refs: false,
         has_dyn_refs: false,
         has_uneval: false,
+        default_assert_formats: false,
     }
 }
 
-priv fn compile_schema_with_externals(
+priv fn compile_schema_with_externals_opt(
     schema_cur: std.json.Cursor,
     ext_opt: Option<std.json.Cursor>,
+    assert_formats: bool,
 ) -> SchemaDoc fails { ProtocolError } {
     let doc = new_empty_schema_doc()
+    doc.default_assert_formats = assert_formats
 
     // Pass 1: register external metaschema $vocabulary declarations before compiling main schema
     match ext_opt {
@@ -1568,7 +1622,7 @@ priv fn compile_schema_with_externals(
     }
 
     // Pass 2: compile main schema as node_id 0
-    let _ = compile_schema_node(mut doc, schema_cur, "#", "", "", true, 0u64)?
+    let _ = compile_schema_node(mut doc, schema_cur, "#", "", "", true, assert_formats, 0u64)?
     if !doc.uri_to_id.contains("") {
         doc.uri_to_id.insert("", 0u64)
     }
@@ -1589,7 +1643,7 @@ priv fn compile_schema_with_externals(
                         }
                         let base = strip_empty_fragment(e_uri)
                         if !doc.metaschemas.contains(base) {
-                            let ext_id = compile_schema_node(mut doc, ef.value, base, base, "", true, 0u64)?
+                            let ext_id = compile_schema_node(mut doc, ef.value, base, base, "", true, assert_formats, 0u64)?
                             doc.uri_to_id.insert(base.clone(), ext_id)
                             doc.ptr_to_id.insert("${base}#", ext_id)
                         }
@@ -1605,22 +1659,44 @@ priv fn compile_schema_with_externals(
     doc
 }
 
-pub fn compile_schema_from_cursor(schema_cur: std.json.Cursor) -> SchemaDoc fails { ProtocolError } {
+priv fn compile_schema_with_externals(
+    schema_cur: std.json.Cursor,
+    ext_opt: Option<std.json.Cursor>,
+) -> SchemaDoc fails { ProtocolError } {
+    compile_schema_with_externals_opt(schema_cur, ext_opt, false)?
+}
+
+pub fn compile_schema_from_cursor_with_options(
+    schema_cur: std.json.Cursor,
+    assert_formats: bool,
+) -> SchemaDoc fails { ProtocolError } {
     validate_cursor_strict(schema_cur, 1u64)?
-    compile_schema_with_externals(schema_cur, .None)?
+    compile_schema_with_externals_opt(schema_cur, .None, assert_formats)?
+}
+
+pub fn compile_schema_from_cursor(schema_cur: std.json.Cursor) -> SchemaDoc fails { ProtocolError } {
+    compile_schema_from_cursor_with_options(schema_cur, false)?
+}
+
+pub fn compile_schema_from_cursor_with_externals_and_options(
+    schema_cur: std.json.Cursor,
+    ext_cur: std.json.Cursor,
+    assert_formats: bool,
+) -> SchemaDoc fails { ProtocolError } {
+    validate_cursor_strict(ext_cur, 1u64)?
+    validate_cursor_strict(schema_cur, 1u64)?
+    compile_schema_with_externals_opt(schema_cur, .Some(ext_cur), assert_formats)?
 }
 
 pub fn compile_schema_from_cursor_with_externals(
     schema_cur: std.json.Cursor,
     ext_cur: std.json.Cursor,
 ) -> SchemaDoc fails { ProtocolError } {
-    validate_cursor_strict(ext_cur, 1u64)?
-    validate_cursor_strict(schema_cur, 1u64)?
-    compile_schema_with_externals(schema_cur, .Some(ext_cur))?
+    compile_schema_from_cursor_with_externals_and_options(schema_cur, ext_cur, false)?
 }
 
 priv fn compile_schema(schema_cur: std.json.Cursor) -> SchemaDoc fails { ProtocolError } {
-    compile_schema_with_externals(schema_cur, .None)?
+    compile_schema_with_externals_opt(schema_cur, .None, false)?
 }
 
 priv fn is_active_cycle(active: Vec<ActiveFrame>, node_id: u64, inst_path: str) -> bool {
@@ -1900,8 +1976,9 @@ priv fn eval_schema_node_inner(
         }
     }
 
-    // String keywords (UTF-8 scalar count + linear-time NFA regex)
-    if val_on && (kind is .Str) && (node.min_length.is_some() || node.max_length.is_some() || node.has_pattern) {
+    // String keywords (UTF-8 scalar count + linear-time NFA regex + optional format assertion)
+    let fmt_on = doc.default_assert_formats || node.format_assertion_enabled
+    if val_on && (kind is .Str) && (node.min_length.is_some() || node.max_length.is_some() || node.has_pattern || (fmt_on && node.format_name.is_some())) {
         let s = try { inst.as_str()? } catch {
             std.json.Bad { .. } => fail .InvalidJson { detail: "invalid string in instance", offset: inst.offset() },
         }
@@ -1932,6 +2009,17 @@ priv fn eval_schema_node_inner(
                     if !regex_is_match(prog, s) {
                         ok = false
                         push_schema_err(mut errors, SchemaErrorEntry { instance_path: inst_path.clone(), schema_path: node.schema_path.clone(), keyword: "pattern", message: "string does not match pattern" })
+                    }
+                },
+                .None => {},
+            }
+        }
+        if fmt_on {
+            match node.format_name {
+                .Some(fmt_name) => {
+                    if !check_format_assertion(fmt_name, s) {
+                        ok = false
+                        push_schema_err(mut errors, SchemaErrorEntry { instance_path: inst_path.clone(), schema_path: node.schema_path.clone(), keyword: "format", message: "string does not match format '${fmt_name}'" })
                     }
                 },
                 .None => {},
@@ -2380,14 +2468,19 @@ priv fn eval_schema_node_inner(
     (ok, ann)
 }
 
-pub fn validate_schema_doc_with_instance(
+pub fn validate_schema_doc_with_instance_and_options(
     doc: SchemaDoc,
     instance_cur: std.json.Cursor,
+    assert_formats: bool,
 ) -> SchemaValidationReport fails { ProtocolError } {
+    let eval_doc = doc
+    if assert_formats {
+        eval_doc.default_assert_formats = true
+    }
     let active: Vec<ActiveFrame> = Vec.new()
     let dyn_scopes: Vec<str> = Vec.new()
     let errors: Vec<SchemaErrorEntry> = Vec.new()
-    let (valid, _) = eval_schema_node(doc, 0u64, instance_cur, "", 0u64, mut active, mut dyn_scopes, mut errors, doc.has_uneval)?
+    let (valid, _) = eval_schema_node(eval_doc, 0u64, instance_cur, "", 0u64, mut active, mut dyn_scopes, mut errors, eval_doc.has_uneval)?
     let error_count = errors.len()
     SchemaValidationReport {
         version: SCHEMA_VERSION,
@@ -2397,20 +2490,32 @@ pub fn validate_schema_doc_with_instance(
     }
 }
 
+pub fn validate_schema_doc_with_instance(
+    doc: SchemaDoc,
+    instance_cur: std.json.Cursor,
+) -> SchemaValidationReport fails { ProtocolError } {
+    validate_schema_doc_with_instance_and_options(doc, instance_cur, false)?
+}
+
 pub fn validate_schema_cursors(
     schema_cur: std.json.Cursor,
     instance_cur: std.json.Cursor,
 ) -> SchemaValidationReport fails { ProtocolError } {
     let doc = compile_schema(schema_cur)?
-    validate_schema_doc_with_instance(doc, instance_cur)?
+    validate_schema_doc_with_instance_and_options(doc, instance_cur, false)?
 }
 
-pub fn validate_schema2020_bytes(schema_raw: [u8], instance_raw: [u8]) -> SchemaValidationReport fails { ProtocolError } {
+pub fn validate_schema2020_bytes_with_options(schema_raw: [u8], instance_raw: [u8], assert_formats: bool) -> SchemaValidationReport fails { ProtocolError } {
     validate_json_strict(schema_raw)?
     validate_json_strict(instance_raw)?
     let schema_cur = std.json.Cursor.new(schema_raw)
     let instance_cur = std.json.Cursor.new(instance_raw)
-    validate_schema_cursors(schema_cur, instance_cur)?
+    let doc = compile_schema_with_externals_opt(schema_cur, .None, assert_formats)?
+    validate_schema_doc_with_instance_and_options(doc, instance_cur, assert_formats)?
+}
+
+pub fn validate_schema2020_bytes(schema_raw: [u8], instance_raw: [u8]) -> SchemaValidationReport fails { ProtocolError } {
+    validate_schema2020_bytes_with_options(schema_raw, instance_raw, false)?
 }
 
 pub fn validate_schema_request_cursor_cached(
@@ -2428,6 +2533,7 @@ pub fn validate_schema_request_cursor_cached(
     let doc_opt: Option<SchemaDoc> = .None
     let ext_raw_opt: Option<str> = .None
     let schema_raw_opt: Option<str> = .None
+    let assert_formats = false
     let report_opt: Option<SchemaValidationReport> = .None
     let it = root
     loop {
@@ -2478,9 +2584,24 @@ pub fn validate_schema_request_cursor_cached(
                     // Fast path when cached schema_id was already seen before instance
                     match doc_opt {
                         .Some(doc) => {
-                            report_opt = .Some(validate_schema_doc_with_instance(doc, f.value)?)
+                            report_opt = .Some(validate_schema_doc_with_instance_and_options(doc, f.value, assert_formats)?)
                         },
                         .None => {},
+                    }
+                } else if f.key_eq("assert_formats") {
+                    if (seen & 16u64) != 0u64 { fail .InvalidJson { detail: "duplicate field 'assert_formats'", offset: it.offset() } }
+                    seen = seen | 16u64
+                    let af_k = try { f.value.kind()? } catch {
+                        std.json.Bad { .. } => fail .InvalidJson { detail: "invalid assert_formats field", offset: it.offset() },
+                    }
+                    if !(af_k is .Bool) {
+                        fail .SchemaViolation { path: "", detail: "assert_formats must be a boolean" }
+                    }
+                    assert_formats = try { f.value.as_bool()? } catch {
+                        std.json.Bad { .. } => fail .InvalidJson { detail: "invalid assert_formats boolean", offset: it.offset() },
+                    }
+                    if assert_formats {
+                        report_opt = .None
                     }
                 } else if allow_session_meta && (f.key_eq("op") || f.key_eq("id")) {
                 } else {
@@ -2511,16 +2632,16 @@ pub fn validate_schema_request_cursor_cached(
                         .Some(eraw) => {
                             let eb = std.bytes.of_str(eraw)
                             let ecur = std.json.Cursor.new(eb.view_of())
-                            compile_schema_with_externals(scur, .Some(ecur))?
+                            compile_schema_with_externals_opt(scur, .Some(ecur), assert_formats)?
                         },
-                        .None => compile_schema_with_externals(scur, .None)?,
+                        .None => compile_schema_with_externals_opt(scur, .None, assert_formats)?,
                     }
                 },
             }
             let inst_cur = try { root.field("instance")? } catch {
                 std.json.Bad { .. } => fail .SchemaViolation { path: "", detail: "missing instance" },
             }
-            validate_schema_doc_with_instance(doc, inst_cur)?
+            validate_schema_doc_with_instance_and_options(doc, inst_cur, assert_formats)?
         },
     }
 }

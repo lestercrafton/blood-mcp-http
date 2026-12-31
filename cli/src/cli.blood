@@ -992,7 +992,7 @@ priv fn parse_dispatch_input(raw: [u8]) -> DispatchInput fails { CliParseError }
 
 priv enum SessionCommand {
     Http { req: core.HttpRequest },
-    ValidateSchema { schema_json: str, instance_json: str, external_schemas_json: Option<str> },
+    ValidateSchema { schema_json: str, instance_json: str, external_schemas_json: Option<str>, assert_formats: bool },
     ValidateJsonRpc { protocol_version: str, payload_json: str },
     ValidateJson { payload_json: str },
     BenchValidateJson { payload_json: str, iterations: u64 },
@@ -1038,12 +1038,14 @@ priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError
     // 4096: detail
     // 8192: iterations
     // 16384: external_schemas_json
+    // 32768: assert_formats
     let seen: u64 = 0u64
     let op_val: str = ""
     let req_opt: Option<core.HttpRequest> = .None
     let schema_val: str = ""
     let inst_val: str = ""
     let ext_schemas_opt: Option<str> = .None
+    let assert_formats_val = false
     let pv_val: str = ""
     let payload_val: str = ""
     let sid_val: str = ""
@@ -1162,6 +1164,12 @@ priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError
                     }
                     seen = seen | 16384u64
                     ext_schemas_opt = expect_opt_str_cursor(f.value, raw, "external_schemas_json")?
+                } else if f.key_eq("assert_formats") {
+                    if (seen & 32768u64) != 0u64 {
+                        fail CliParseError.BadInput { detail: "duplicate SessionCommand field: assert_formats" }
+                    }
+                    seen = seen | 32768u64
+                    assert_formats_val = expect_bool_cursor(f.value, raw, "assert_formats")?
                 } else {
                     let ks = try {
                         f.key_str()?
@@ -1197,7 +1205,7 @@ priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError
             },
         }
     } else if op_val == "validate_schema" {
-        if (extra & ((4u64 | 8u64 | 16384u64) ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
+        if (extra & ((4u64 | 8u64 | 16384u64 | 32768u64) ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
             fail CliParseError.BadInput { detail: "unexpected field for op=validate_schema" }
         }
         if (seen & 4u64) == 0u64 {
@@ -1206,7 +1214,7 @@ priv fn parse_session_command(raw: [u8]) -> SessionCommand fails { CliParseError
         if (seen & 8u64) == 0u64 {
             fail CliParseError.BadInput { detail: "missing required field for op=validate_schema: instance_json" }
         }
-        SessionCommand.ValidateSchema { schema_json: schema_val, instance_json: inst_val, external_schemas_json: ext_schemas_opt }
+        SessionCommand.ValidateSchema { schema_json: schema_val, instance_json: inst_val, external_schemas_json: ext_schemas_opt, assert_formats: assert_formats_val }
     } else if op_val == "validate_jsonrpc" {
         if (extra & ((16u64 | 32u64) ^ 0xFFFFFFFFFFFFFFFFu64)) != 0u64 {
             fail CliParseError.BadInput { detail: "unexpected field for op=validate_jsonrpc" }
@@ -1607,9 +1615,9 @@ priv fn process_session_line(
             let resp = engine.handle_http(req)
             write_session_http_response(resp, mut out_buf)
         },
-        .ValidateSchema { schema_json, instance_json, external_schemas_json } => {
+        .ValidateSchema { schema_json, instance_json, external_schemas_json, assert_formats } => {
             let err_opt: Option<(str, str)> = try {
-                core.validate_schema_with_externals_str(schema_json, instance_json, external_schemas_json)?
+                core.validate_schema_with_externals_and_options_str(schema_json, instance_json, external_schemas_json, assert_formats)?
                 .None
             } catch {
                 core.ProtocolError.SchemaViolation { detail, path } => .Some((path, detail))

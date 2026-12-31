@@ -929,3 +929,76 @@ test "v020 stateless 2026-07-28 discover and sep-2243 header mismatch" {
     assert r_init.status == 404u16
     assert r_init.body.contains("-32601")
 }
+
+test "v050 regex lookahead assertions and fail-closed diagnostics" {
+    let s_pos = std.bytes.of_str("{\"type\":\"string\",\"pattern\":\"^(?=ab)ab$$\"}").view_of()
+    assert (validate_schema2020_bytes(s_pos, std.bytes.of_str("\"ab\"").view_of())?).valid
+    assert !(validate_schema2020_bytes(s_pos, std.bytes.of_str("\"ac\"").view_of())?).valid
+
+    let s_neg = std.bytes.of_str("{\"type\":\"string\",\"pattern\":\"^(?!foo)[a-z]+$$\"}").view_of()
+    assert (validate_schema2020_bytes(s_neg, std.bytes.of_str("\"bar\"").view_of())?).valid
+    assert !(validate_schema2020_bytes(s_neg, std.bytes.of_str("\"foobar\"").view_of())?).valid
+
+    let s_pw = std.bytes.of_str("{\"type\":\"string\",\"pattern\":\"^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9]).{8,}$$\"}").view_of()
+    assert (validate_schema2020_bytes(s_pw, std.bytes.of_str("\"Abcdef12\"").view_of())?).valid
+    assert !(validate_schema2020_bytes(s_pw, std.bytes.of_str("\"abcdef12\"").view_of())?).valid
+
+    let s_nest = std.bytes.of_str("{\"type\":\"string\",\"pattern\":\"^(?=(?!a)b)b$$\"}").view_of()
+    assert (validate_schema2020_bytes(s_nest, std.bytes.of_str("\"b\"").view_of())?).valid
+    assert !(validate_schema2020_bytes(s_nest, std.bytes.of_str("\"a\"").view_of())?).valid
+
+    let err_lb = try { let _ = compile_regex("(?<=a)b")?; "" } catch {
+        ProtocolError.SchemaViolation { detail, .. } => detail,
+        _ => "",
+    }
+    assert err_lb.contains("lookbehind")
+
+    let err_named = try { let _ = compile_regex("(?<name>a)")?; "" } catch {
+        ProtocolError.SchemaViolation { detail, .. } => detail,
+        _ => "",
+    }
+    assert err_named.contains("named capture")
+}
+
+test "v050 format assertion opt-in and format-assertion vocabulary" {
+    let s_uuid = std.bytes.of_str("{\"type\":\"string\",\"format\":\"uuid\"}").view_of()
+    assert (validate_schema2020_bytes(s_uuid, std.bytes.of_str("\"not-a-uuid\"").view_of())?).valid
+    assert !(validate_schema2020_bytes_with_options(s_uuid, std.bytes.of_str("\"not-a-uuid\"").view_of(), true)?).valid
+    assert (validate_schema2020_bytes_with_options(s_uuid, std.bytes.of_str("\"550e8400-e29b-41d4-a716-446655440000\"").view_of(), true)?).valid
+
+    let s_dt = std.bytes.of_str("{\"type\":\"string\",\"format\":\"date-time\"}").view_of()
+    assert (validate_schema2020_bytes(s_dt, std.bytes.of_str("\"2024-02-30T00:00:00Z\"").view_of())?).valid
+    assert !(validate_schema2020_bytes_with_options(s_dt, std.bytes.of_str("\"2024-02-30T00:00:00Z\"").view_of(), true)?).valid
+    assert (validate_schema2020_bytes_with_options(s_dt, std.bytes.of_str("\"2024-02-29T12:30:45.123Z\"").view_of(), true)?).valid
+    assert (validate_schema2020_bytes_with_options(s_dt, std.bytes.of_str("\"2016-12-31T23:59:60Z\"").view_of(), true)?).valid
+    assert !(validate_schema2020_bytes_with_options(s_dt, std.bytes.of_str("\"2016-12-31T12:59:60Z\"").view_of(), true)?).valid
+
+    assert check_format_assertion("date", "2000-02-29")
+    assert !check_format_assertion("date", "1900-02-29")
+    assert check_format_assertion("ipv4", "192.0.2.1")
+    assert !check_format_assertion("ipv4", "01.2.3.4")
+    assert check_format_assertion("ipv6", "::ffff:192.0.2.1")
+    assert check_format_assertion("email", "ops@example.com")
+    assert !check_format_assertion("email", "bad..dot@example.com")
+    assert check_format_assertion("hostname", "api-1.example.com")
+    assert check_format_assertion("uri", "https://[::1]:8080/path?q=1#frag")
+    assert check_format_assertion("uri-reference", "/relative/path#ok")
+    assert check_format_assertion("json-pointer", "/a~1b/c~0d")
+    assert check_format_assertion("regex", "^(?=ab)ab$$")
+    assert check_format_assertion("custom-unknown", "anything")
+
+    // Wrapper API with assert_formats=true
+    let failed_fmt = try {
+        validate_schema_with_externals_and_options_str(
+            "{\"type\":\"string\",\"format\":\"uuid\"}",
+            "\"not-a-uuid\"",
+            .None,
+            true,
+        )?
+        false
+    } catch {
+        ProtocolError.SchemaViolation { detail, .. } => detail.contains("uuid"),
+        _ => false,
+    }
+    assert failed_fmt
+}
