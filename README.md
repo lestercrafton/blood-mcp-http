@@ -1,8 +1,8 @@
-# `blood-mcp-http` (`v0.4.0`)
+# `blood-mcp-http` (`v0.5.0`)
 
 Zero-capability, linear-typed **MCP Streamable HTTP** (`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`, stateful & stateless `server/discover`) protocol engine, bounded CLI, loopback HTTP bridge, and stdio MCP server written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language (`v0.0.25`), dual-licensed under **MIT OR Apache-2.0**.
 
-> **Status**: Experimental / Pre-alpha (`v0.4.0`, compiled and verified live on `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2` arm64).
+> **Status**: Experimental / Pre-alpha (`v0.5.0`, compiled and verified live on `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2` arm64).
 
 ---
 
@@ -163,7 +163,9 @@ Verified continuously by `python3 -I bench/verify_negative.py` (`6/6` compiler r
 
 ## Accepted External Benchmarks & Why Use `blood-mcp-http`
 
-### Current MCP & Schema checks (`v0.4.0`, Blood `0.0.25`)
+### Current MCP & Schema checks (`v0.5.0`, Blood `0.0.25` / `0.0.28`)
+
+- **New in `v0.5.0`**: Mirrored `blood-meter v0.5.0` Thompson-NFA lookahead assertions (`(?=...)` / `(?!...)`), fail-closed `(?...)` diagnostics, and opt-in Draft 2020-12 format assertions (`core/src/formats.blood`, `validate_schema_with_externals_and_options_str`, and optional `"assert_formats": true` on `op=validate_schema`). Verified `26/26` on both `blood 0.0.25` and `blood 0.0.28` (`BLOOD_TOOLCHAIN=local`), `18/18` conformance clauses, `6/6` negative proofs, `8/8` MCP suites, and `20/20` Agensi checks.
 
 - **Full Draft 2020-12 Core Schema Suite (`json-schema-org/JSON-Schema-Test-Suite` @ `5010d028b8ad`)**: **`1,262/1,262` (`100.00%`, `0` FAIL, `0` UNSUP)** via `cli/blood-mcp-http --session` (`validate_schema` with optional `external_schemas_json`). Results live in [`bench/results/accepted/json_schema_suite_full_v040.json`](bench/results/accepted/json_schema_suite_full_v040.json) and `.csv`. (The standalone Python companion `agensi/blood-mcp-http-check/scripts/mcp_http_verify.py` keeps the 389-case 17-keyword subset.)
 - **Official `@modelcontextprotocol/conformance@0.2.0`**: The [per-check results](bench/results/mcp_conformance_0.3.0.csv) use Blood 0.0.25, the default loopback bridge and the same nine scenarios as the historical release. The `2025-11-25` suite passed **`13/13` (`100%`)**. For `2026-07-28`, **`44/44` testable (`44/50` total)** checks succeeded, including **`14/14` `http-header-validation`** and **`24/24` testable `server-stateless`**. Four checks failed because the server intentionally omits synthetic conformance-harness diagnostic tools (`test_missing_capability`, `test_streaming_elicitation`, `test_logging_tool`) rather than polluting production `tools/list`; the suite warned about tool-list notifications and skipped the optional prompt-list notification check.

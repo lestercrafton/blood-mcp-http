@@ -74,10 +74,11 @@ pub fn validate_schema_str(schema_json: str, instance_json: str) fails { Protoco
     validate_schema_bytes(sb.view_of(), ib.view_of())?
 }
 
-pub fn validate_schema_with_externals_str(
+pub fn validate_schema_with_externals_and_options_str(
     schema_json: str,
     instance_json: str,
     external_schemas_json: Option<str>,
+    assert_formats: bool,
 ) fails { ProtocolError } {
     let sb = std.bytes.of_str(schema_json)
     let ib = std.bytes.of_str(instance_json)
@@ -93,10 +94,18 @@ pub fn validate_schema_with_externals_str(
             let ebytes = eb.view_of()
             validate_json_strict(ebytes)?
             let ecur = std.json.Cursor.new(ebytes)
-            compile_schema_with_externals(scur, .Some(ecur))?
+            compile_schema_from_cursor_with_externals_and_options(scur, ecur, assert_formats)?
         },
-        .None => compile_schema_with_externals(scur, .None)?,
+        .None => compile_schema_from_cursor_with_options(scur, assert_formats)?,
     }
-    let report = validate_schema_doc_with_instance(doc, icur)?
+    let report = validate_schema_doc_with_instance_and_options(doc, icur, assert_formats)?
     report_to_protocol_result(report, "")?
+}
+
+pub fn validate_schema_with_externals_str(
+    schema_json: str,
+    instance_json: str,
+    external_schemas_json: Option<str>,
+) fails { ProtocolError } {
+    validate_schema_with_externals_and_options_str(schema_json, instance_json, external_schemas_json, false)?
 }

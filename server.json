@@ -3,7 +3,7 @@
   "name": "io.github.lestercrafton/blood-mcp-http",
   "title": "Blood MCP HTTP",
   "description": "Zero-capability MCP Streamable HTTP protocol engine and linear session server in Blood.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "websiteUrl": "https://github.com/lestercrafton/blood-mcp-http#quickstart",
   "repository": {
     "url": "https://github.com/lestercrafton/blood-mcp-http",
